@@ -98,6 +98,15 @@ type Health struct {
 	CooldownUntil int64  `json:"cooldown_until,omitempty"`
 }
 
+// Usage 賬號累計用量：上游回報 tokens 才累計 tokens，否則只計 calls（不編數字）。
+type Usage struct {
+	Calls            int64 `json:"calls,omitempty"`
+	PromptTokens     int64 `json:"prompt_tokens,omitempty"`
+	CompletionTokens int64 `json:"completion_tokens,omitempty"`
+	TokenCalls       int64 `json:"token_calls,omitempty"` // 有回報 tokens 的調用數
+	LastAt           int64 `json:"last_at,omitempty"`
+}
+
 type Account struct {
 	ID       string       `json:"id"`
 	Provider string       `json:"provider"`
@@ -108,6 +117,7 @@ type Account struct {
 	Leader   bool         `json:"leader,omitempty"` // 本平台組的組長（每組一位）
 	ChatGPT  *ChatGPTCred `json:"chatgpt,omitempty"`
 	Health   Health       `json:"health,omitempty"`
+	Usage    Usage        `json:"usage,omitempty"`
 }
 
 type Store struct {
@@ -336,6 +346,11 @@ func publicAccount(acc Account) map[string]any {
 		"id": acc.ID, "provider": acc.Provider, "label": acc.Label,
 		"base": acc.Base, "model": acc.Model, "hasKey": acc.Key != "",
 		"leader": acc.Leader,
+		"usage": map[string]any{
+			"calls": acc.Usage.Calls, "promptTokens": acc.Usage.PromptTokens,
+			"completionTokens": acc.Usage.CompletionTokens,
+			"tokenCalls":       acc.Usage.TokenCalls, "lastAt": acc.Usage.LastAt,
+		},
 		"health": map[string]any{
 			"lastOkAt": acc.Health.LastOkAt, "lastErrorAt": acc.Health.LastErrorAt,
 			"lastError": acc.Health.LastError, "lastLatencyMs": acc.Health.LastLatencyMs,
@@ -638,6 +653,37 @@ func (a *App) recordHealth(id, key string, err error, latency time.Duration) {
 	}
 }
 
+// callUsage 單次調用用量；reported=false 表示上游未回報 tokens。
+type callUsage struct {
+	prompt, completion int64
+	reported           bool
+	counted            bool // 已真正發往上游（本地校驗失敗不計）
+}
+
+// recordUsage 累計賬號用量並持久化。
+func (a *App) recordUsage(id string, u callUsage) {
+	if !u.counted {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for i := range a.store.Accounts {
+		if a.store.Accounts[i].ID != id {
+			continue
+		}
+		us := &a.store.Accounts[i].Usage
+		us.Calls++
+		if u.reported {
+			us.PromptTokens += u.prompt
+			us.CompletionTokens += u.completion
+			us.TokenCalls++
+		}
+		us.LastAt = time.Now().Unix()
+		_ = a.saveLocked()
+		return
+	}
+}
+
 func (a *App) handleModels(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		AccountID string `json:"accountId"`
@@ -763,9 +809,15 @@ func (a *App) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	start := time.Now()
-	err := a.streamChat(r.Context(), acc, req, func(t, rs string) {
+	usage, err := a.streamChat(r.Context(), acc, req, func(t, rs string) {
 		emit(map[string]string{"t": t, "r": rs})
 	})
+	a.recordUsage(acc.ID, usage)
+	if usage.counted {
+		emit(map[string]any{"usage": map[string]any{
+			"promptTokens": usage.prompt, "completionTokens": usage.completion,
+			"reported": usage.reported}})
+	}
 	if err == nil || !errors.Is(r.Context().Err(), context.Canceled) {
 		a.recordHealth(acc.ID, acc.Key, err, time.Since(start))
 	}
@@ -779,9 +831,10 @@ func (a *App) handleChat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) streamChat(ctx context.Context, acc Account, req chatReq,
-	onDelta func(t, r string)) error {
+	onDelta func(t, r string)) (callUsage, error) {
+	var usage callUsage
 	if acc.Model == "" {
-		return errors.New("先選或填模型名")
+		return usage, errors.New("先選或填模型名")
 	}
 	var url string
 	var payload map[string]any
@@ -791,7 +844,7 @@ func (a *App) streamChat(ctx context.Context, acc Account, req chatReq,
 	case "chatgpt":
 		token, err := a.chatGPTToken(ctx, acc.ID)
 		if err != nil {
-			return err
+			return usage, err
 		}
 		url = openAIAPIBase + "/responses"
 		input := make([]map[string]string, 0, len(req.Messages))
@@ -812,7 +865,7 @@ func (a *App) streamChat(ctx context.Context, acc Account, req chatReq,
 		}
 	case "claude":
 		if acc.Key == "" {
-			return errors.New("先填 API Key")
+			return usage, errors.New("先填 API Key")
 		}
 		url = acc.Base + "/v1/messages"
 		msgs := []map[string]string{}
@@ -836,10 +889,10 @@ func (a *App) streamChat(ctx context.Context, acc Account, req chatReq,
 		headers = upstreamHeaders(acc)
 	default:
 		if acc.Base == "" {
-			return errors.New("先填 API 地址")
+			return usage, errors.New("先填 API 地址")
 		}
 		if acc.Provider != "custom" && acc.Key == "" {
-			return errors.New("先填 API Key")
+			return usage, errors.New("先填 API Key")
 		}
 		url = acc.Base + "/chat/completions"
 		msgs := []map[string]string{}
@@ -851,7 +904,8 @@ func (a *App) streamChat(ctx context.Context, acc Account, req chatReq,
 		}
 		payload = map[string]any{
 			"model": acc.Model, "stream": true,
-			"temperature": req.Temperature, "messages": msgs,
+			"stream_options": map[string]any{"include_usage": true},
+			"temperature":    req.Temperature, "messages": msgs,
 		}
 		headers = upstreamHeaders(acc)
 	}
@@ -859,13 +913,14 @@ func (a *App) streamChat(ctx context.Context, acc Account, req chatReq,
 	body, _ := json.Marshal(payload)
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", url, strings.NewReader(string(body)))
 	if err != nil {
-		return err
+		return usage, err
 	}
 	httpReq.Header = headers
 	resp, err := httpClient.Do(httpReq)
 	if err != nil {
-		return err
+		return usage, err
 	}
+	usage.counted = true // 已發往上游並收到響應，計一次調用
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -879,13 +934,25 @@ func (a *App) streamChat(ctx context.Context, acc Account, req chatReq,
 				}
 			}
 		}
-		return err
+		return usage, err
 	}
-	return parseStream(acc.Provider, resp.Body, onDelta)
+	u, err := parseStream(acc.Provider, resp.Body, onDelta)
+	u.counted = true
+	return u, err
 }
 
-// parseStream 解析上游 SSE，按平台提取增量。
-func parseStream(provider string, body io.Reader, onDelta func(t, r string)) error {
+func usageNum(m map[string]any, keys ...string) (int64, bool) {
+	for _, k := range keys {
+		if v, ok := m[k].(float64); ok {
+			return int64(v), true
+		}
+	}
+	return 0, false
+}
+
+// parseStream 解析上游 SSE，按平台提取增量與用量（OpenAI 兼容/Claude/Responses 三格式）。
+func parseStream(provider string, body io.Reader, onDelta func(t, r string)) (callUsage, error) {
+	var usage callUsage
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 64*1024), 4<<20)
 	completed := false
@@ -912,12 +979,44 @@ func parseStream(provider string, body io.Reader, onDelta func(t, r string)) err
 				t, _ = j["delta"].(string)
 			case "response.reasoning_summary_text.delta":
 				rs, _ = j["delta"].(string)
-			case "response.completed":
-				completed = true
-			case "response.failed", "response.incomplete", "error":
-				return errors.New(responsesErrText(j))
+			case "response.completed", "response.incomplete":
+				if resp, ok := j["response"].(map[string]any); ok {
+					if um, ok := resp["usage"].(map[string]any); ok {
+						p, pok := usageNum(um, "input_tokens", "prompt_tokens")
+						c, cok := usageNum(um, "output_tokens", "completion_tokens")
+						if pok || cok {
+							usage.prompt, usage.completion, usage.reported = p, c, true
+						}
+					}
+				}
+				if j["type"] == "response.completed" {
+					completed = true
+				} else {
+					return usage, errors.New(responsesErrText(j))
+				}
+			case "response.failed", "error":
+				return usage, errors.New(responsesErrText(j))
 			}
 		case "claude":
+			if j["type"] == "message_start" {
+				if msg, ok := j["message"].(map[string]any); ok {
+					if um, ok := msg["usage"].(map[string]any); ok {
+						if v, ok := usageNum(um, "input_tokens"); ok {
+							usage.prompt, usage.reported = v, true
+						}
+						if v, ok := usageNum(um, "output_tokens"); ok && v > usage.completion {
+							usage.completion, usage.reported = v, true
+						}
+					}
+				}
+			}
+			if j["type"] == "message_delta" {
+				if um, ok := j["usage"].(map[string]any); ok {
+					if v, ok := usageNum(um, "output_tokens"); ok {
+						usage.completion, usage.reported = v, true
+					}
+				}
+			}
 			if j["type"] == "content_block_delta" {
 				delta, _ := j["delta"].(map[string]any)
 				switch delta["type"] {
@@ -930,18 +1029,25 @@ func parseStream(provider string, body io.Reader, onDelta func(t, r string)) err
 			if j["type"] == "error" {
 				e, _ := j["error"].(map[string]any)
 				msg, _ := e["message"].(string)
-				return errors.New(msg)
+				return usage, errors.New(msg)
 			}
 			if j["type"] == "message_stop" {
 				completed = true
 			}
 		default:
+			if um, ok := j["usage"].(map[string]any); ok {
+				p, pok := usageNum(um, "prompt_tokens", "input_tokens")
+				c, cok := usageNum(um, "completion_tokens", "output_tokens")
+				if pok || cok {
+					usage.prompt, usage.completion, usage.reported = p, c, true
+				}
+			}
 			if e, ok := j["error"].(map[string]any); ok {
 				msg, _ := e["message"].(string)
 				if msg == "" {
 					msg = fmt.Sprint(e)
 				}
-				return errors.New(msg)
+				return usage, errors.New(msg)
 			}
 			choices, _ := j["choices"].([]any)
 			if len(choices) > 0 {
@@ -960,15 +1066,15 @@ func parseStream(provider string, body io.Reader, onDelta func(t, r string)) err
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return err
+		return usage, err
 	}
 	if provider == "chatgpt" && !completed {
 		if gotText {
-			return errors.New("回應未完整結束（未收到 response.completed），以上內容可能不完整")
+			return usage, errors.New("回應未完整結束（未收到 response.completed），以上內容可能不完整")
 		}
-		return errors.New("回應未完整結束（未收到 response.completed）")
+		return usage, errors.New("回應未完整結束（未收到 response.completed）")
 	}
-	return nil
+	return usage, nil
 }
 
 func responsesErrText(j map[string]any) string {

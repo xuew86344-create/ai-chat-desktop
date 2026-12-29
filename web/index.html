@@ -279,6 +279,28 @@
     border-radius:14px;padding:12px 14px;font-size:13px}
   .rt-card .row button{flex:0 0 auto}
   @media (max-width:900px){.rt-tables{grid-template-columns:1fr}.rt-table{border-radius:26px}}
+  /* v0.3.1: 成本計數器 / 手風琴 / toast / 引導 */
+  .rt-cost{margin-left:auto;font-size:12.5px;font-weight:650;color:var(--muted);
+    background:var(--fill2);border:1px solid var(--separator);border-radius:999px;padding:4px 12px;
+    font-variant-numeric:tabular-nums;transition:color .25s ease,border-color .25s ease}
+  .rt-cost.near{color:var(--warn);border-color:var(--warn)}
+  .rt-cost.over{color:var(--danger);border-color:var(--danger)}
+  .rt-cost .num{display:inline-block;min-width:1.2em;text-align:right}
+  .provHead{width:100%;background:none;padding:2px 0;justify-content:space-between;
+    font-size:15px;font-weight:650;letter-spacing:-.015em;text-align:left}
+  .provHead:hover{background:none}
+  .provHead .chev{color:var(--faint);transition:transform .25s ease;font-size:13px}
+  .provCard.open .provHead .chev{transform:rotate(90deg)}
+  .provBody{display:none}.provCard.open .provBody{display:block}
+  #toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,16px);z-index:40;
+    background:var(--text);color:var(--bg);border-radius:999px;padding:9px 18px;font-size:13.5px;
+    font-weight:600;box-shadow:var(--shadow);opacity:0;pointer-events:none;
+    transition:opacity .25s ease,transform .25s ease;max-width:calc(100vw - 32px)}
+  #toast.on{opacity:1;transform:translate(-50%,0)}
+  .steps{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+  .steps button{justify-content:flex-start;text-align:left;padding:10px 13px;border-radius:12px}
+  .steps button.done{color:var(--ok)}
+  .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 </style>
 </head>
 <body>
@@ -303,12 +325,12 @@
     <div id="topbar">
       <button id="menuBtn" aria-label="對話列表"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg></button>
       <span id="chiefInfo"></span>
-      <select id="providerSel" title="平台（組）"></select>
-      <select id="accountSel" title="賬號（★為組長）"></select>
-      <input id="modelInput" list="modelList" placeholder="模型名（可拉取或手填）" autocomplete="off">
+      <select id="providerSel" title="平台（組）" aria-label="平台（組）"></select>
+      <select id="accountSel" title="賬號（★為組長）" aria-label="賬號（★為組長）"></select>
+      <input id="modelInput" list="modelList" placeholder="模型名（可拉取或手填）" autocomplete="off" aria-label="模型名">
       <datalist id="modelList"></datalist>
       <button id="fetchModels"><svg class="icon small-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>拉取模型</button>
-      <select id="modeSel" title="發送模式">
+      <select id="modeSel" title="發送模式" aria-label="發送模式">
         <option value="chief">主號指揮</option>
         <option value="single">單個賬號</option>
         <option value="group">本平台全組</option>
@@ -324,7 +346,7 @@
       <div id="composerInner">
         <div id="compareBar"><span class="small">自選對比（最多 6 個已就緒賬號）：</span></div>
         <div id="inputRow">
-          <textarea id="prompt" rows="2" placeholder="輸入訊息，Enter 發送，Shift+Enter 換行"></textarea>
+          <textarea id="prompt" rows="2" aria-label="輸入訊息" placeholder="輸入訊息，Enter 發送，Shift+Enter 換行"></textarea>
           <button id="stopBtn" aria-label="停止生成" title="停止生成" hidden><svg class="icon small-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/></svg></button>
           <button id="sendBtn" class="primary" aria-label="發送" title="發送"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg></button>
         </div>
@@ -333,7 +355,9 @@
     </div>
   </main>
 </div>
-<div id="drawer">
+<div id="ariaLive" class="sr-only" aria-live="polite"></div>
+<div id="toast" role="status"></div>
+<div id="drawer" role="dialog" aria-label="平台與賬號設定">
   <div id="drawerPanel">
     <div class="sheet-head">
       <h2>平台與賬號</h2><button id="closeDrawer" aria-label="關閉"><svg class="icon small-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
@@ -344,9 +368,9 @@
       <h3>主號指揮 <span class="badge main">領導角色</span></h3>
       <div class="small">操作人只需要跟主號溝通：主號拆任務、派給組長組／平台組／指定賬號並行執行，再彙總回報。
         主號可以是登錄的 ChatGPT 賬號，也可以是任一 API 賬號；先在下方對應平台卡登錄或填 Key，再選為主號。</div>
-      <label>主號賬號</label>
+      <label for="mainAccountSel">主號賬號</label>
       <select id="mainAccountSel"></select>
-      <label>每次最多派工賬號數（控制額度消耗）</label>
+      <label for="maxWorkersSel">每次最多派工賬號數（控制額度消耗）</label>
       <select id="maxWorkersSel">
         <option value="3">3 個</option><option value="6">6 個</option>
         <option value="9">9 個</option><option value="12">12 個</option>
@@ -357,15 +381,15 @@
       <label class="check" style="margin-top:10px"><input type="checkbox" id="chiefTools">
         <span>主號工具（只讀）<br>
         <span class="small">主號規劃時可先抓 https 公網頁面、讀工作目錄檔案再派工；不能寫入或執行命令。</span></span></label>
-      <label>主號工作目錄（文件工具範圍，留空=禁用文件工具）</label>
+      <label for="workDir">主號工作目錄（文件工具範圍，留空=禁用文件工具）</label>
       <input id="workDir" placeholder="例如 C:\Users\你\Documents\project 或 /Users/你/project">
       <label class="check" style="margin-top:10px"><input type="checkbox" id="chiefReview">
         <span>主號驗收返工<br>
         <span class="small">成員回報後主號先驗收，不合格派一輪返工（最多 1 輪）再彙總。</span></span></label>
     </div>
-    <label>系統提示（所有對話共用，可留空）</label>
+    <label for="systemPrompt">系統提示（所有對話共用，可留空）</label>
     <textarea id="systemPrompt" rows="2" placeholder="例如：用繁體中文回答，先給結論。"></textarea>
-    <label>溫度 Temperature：<span id="tempVal">0.7</span></label>
+    <label for="temperature">溫度 Temperature：<span id="tempVal">0.7</span></label>
     <input type="range" id="temperature" min="0" max="1" step="0.1" value="0.7">
     <label class="check"><input type="checkbox" id="autoFallback">
       <span>單聊失敗時自動切換同組備用賬號重試<br>
@@ -416,6 +440,20 @@ function md(src){
   close();return html||"<p></p>";
 }
 function setStatus(html){$("#status").innerHTML=html||"";}
+let toastTimer=null;
+function showToast(msg){
+  const t=$("#toast");if(!t)return;
+  t.textContent=msg;t.classList.add("on");
+  clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove("on"),2200);
+}
+function usageText(a){
+  const u=a?.usage||{};
+  if(!u.calls)return "用量：尚無記錄";
+  if(!u.tokenCalls)return `用量：${u.calls} 次調用 · tokens 未回報`;
+  const un=u.calls-u.tokenCalls;
+  return `用量：${u.calls} 次調用 · 入 ${u.promptTokens||0} / 出 ${u.completionTokens||0} tokens`+
+    (un>0?`（${un} 次未回報）`:"");
+}
 function friendlyErr(m){
   m=String(m||"");
   if(/AbortError|aborted/i.test(m))return "已停止。";
@@ -425,7 +463,7 @@ function friendlyErr(m){
   return m;
 }
 let accounts=[],system="",temperature=0.7,mainAccountId="",nativeMode=false;
-let cfg=load("aichat.desktop.cfg",{provider:"chatgpt",accountId:"",mode:"chief",compare:[],autoFallback:true,maxWorkers:6,chiefConfirm:false,chiefTools:true,chiefReview:true,workDir:"",roundtable:true});
+let cfg=load("aichat.desktop.cfg",{provider:"chatgpt",accountId:"",mode:"chief",compare:[],autoFallback:true,maxWorkers:6,chiefConfirm:false,chiefTools:true,chiefReview:true,workDir:"",roundtable:true,openProviders:null});
 const sessionToken=(()=>{const t=new URLSearchParams(location.search).get("t");
   if(t){sessionStorage.setItem("aichat.token",t);history.replaceState(null,"",location.pathname);}
   return sessionStorage.getItem("aichat.token")||"";})();
@@ -435,6 +473,7 @@ if(cfg.chiefTools===undefined)cfg.chiefTools=true;
 if(cfg.chiefReview===undefined)cfg.chiefReview=true;
 if(cfg.workDir===undefined)cfg.workDir="";
 if(cfg.roundtable===undefined)cfg.roundtable=true;
+if(cfg.openProviders===undefined)cfg.openProviders=null;
 let convs=load("aichat.desktop.conv",[]);
 let activeId=convs[0]?.id||null;
 let controllers=[];
@@ -537,10 +576,50 @@ const PROV_COLOR={chatgpt:"#10a37f",gemini:"#7d5cff",glm:"#ff9f0a",groq:"#30b0c7
   openai:"#8e8e93",claude:"#d97757",custom:"#64d2ff"};
 const PHASES=[["planning","規劃"],["tooling","查證"],["dispatching","派工"],
   ["reviewing","驗收"],["synthesizing","彙總"]];
-const taskState={phase:"idle",seats:{},links:new Set()};
+const taskState={phase:"idle",seats:{},links:new Set(),
+  cost:{used:0,cap:0,prompt:0,completion:0,reported:0,unreported:0,active:false}};
+function costReset(cap){
+  taskState.cost={used:0,cap:cap||0,prompt:0,completion:0,reported:0,unreported:0,active:true};
+  paintCost();
+}
+function costSetCap(cap){taskState.cost.cap=cap;paintCost();}
+function costTick(usage){
+  const c=taskState.cost;
+  if(usage===undefined)c.used++;
+  else if(usage.reported){c.prompt+=usage.promptTokens||0;c.completion+=usage.completionTokens||0;c.reported++;}
+  else c.unreported++;
+  paintCost();
+}
+function paintCost(){
+  const el=$("#rtCost");if(!el)return;
+  const c=taskState.cost;
+  if(!c.active&&!c.used){el.textContent="本任務調用 0";el.className="rt-cost";return;}
+  const numEl=el.querySelector(".num");
+  const from=numEl?parseInt(numEl.textContent)||0:0,to=c.used;
+  const capTxt=c.cap?` / 上限 ${c.cap}`:"";
+  const tokTxt=(taskState.phase==="done"||taskState.phase==="failed")
+    ?(c.reported?` · tokens 入 ${c.prompt} / 出 ${c.completion}`:" · tokens 未回報"):"";
+  const finished=taskState.phase==="done"||taskState.phase==="failed";
+  el.className="rt-cost"+(c.cap&&(c.used>c.cap||(c.used===c.cap&&!finished))?" over"
+    :c.cap&&c.used>=c.cap*0.8?" near":"");
+  el.innerHTML=`本任務調用 <span class="num">${from}</span>${esc(capTxt+tokTxt)}`;
+  const n=el.querySelector(".num");
+  if(from!==to&&window.requestAnimationFrame){
+    const t0=performance.now();
+    const step=t=>{const k=Math.min(1,(t-t0)/350);
+      n.textContent=Math.round(from+(to-from)*k);
+      if(k<1)requestAnimationFrame(step);};
+    requestAnimationFrame(step);
+  }else n.textContent=to;
+}
 let rtSelected="";
+const PHASE_LABEL={idle:"空閒",planning:"主號規劃中",tooling:"主號查證中",dispatching:"派工執行中",
+  reviewing:"主號驗收中",synthesizing:"主號彙總中",done:"任務完成",failed:"任務失敗"};
 function setPhase(phase){
   taskState.phase=phase;
+  const live=$("#ariaLive");
+  if(live&&PHASE_LABEL[phase])live.textContent=PHASE_LABEL[phase];
+  paintCost();
   document.querySelectorAll(".rt-step").forEach(el=>{
     const i=PHASES.findIndex(x=>x[0]===el.dataset.phase);
     const cur=PHASES.findIndex(x=>x[0]===phase);
@@ -623,6 +702,7 @@ function renderRoundtable(){
     card=`<div class="rt-card"><strong>${esc(provName(sel.provider))} · ${esc(sel.label)}</strong>
       ${sel.leader?" ★組長":""}${sel.id===mainAccountId?" · 主號":""} · 模型 ${esc(sel.model||"未選")}
       · 鏈接：${esc(why)}${h.lastLatencyMs?` · 上次延遲 ${h.lastLatencyMs}ms`:""}
+      <div class="small">${esc(usageText(sel))}</div>
       ${h.lastError?`<div class="small err">最近錯誤：${esc(h.lastError)}</div>`:""}
       <div class="row">
         ${sel.id!==mainAccountId?`<button data-rt="main">設為主號</button>`:""}
@@ -634,6 +714,7 @@ function renderRoundtable(){
   box.innerHTML=`
     <div class="rt-head"><span class="rt-title">圓桌房間</span>
       <span class="small">Agent 一桌 · LLM 組長一桌 · API 成員一桌</span>
+      <span class="rt-cost" id="rtCost">本任務調用 0</span>
       <button id="rtToggle">收起</button></div>
     <div class="rt-stepper">${stepperHTML()}</div>
     <div class="rt-tables">
@@ -649,6 +730,7 @@ function renderRoundtable(){
       </div></div>
     </div>${card}`;
   box.querySelectorAll(".seat[data-seat]").forEach(bindSeat);
+  paintCost();
   $("#rtToggle").onclick=()=>{cfg.roundtable=false;saveCfg();renderTop();};
   box.querySelectorAll("[data-rt]").forEach(b=>b.onclick=async()=>{
     const a=accById(rtSelected);
@@ -685,7 +767,8 @@ function renderCompareBar(){
   bar.classList.toggle("on",cfg.mode==="compare");
   bar.querySelectorAll(".chip").forEach(e=>e.remove());
   for(const a of accounts){
-    const r=ready(a),chip=document.createElement("span");
+    const r=ready(a),chip=document.createElement("button");chip.type="button";
+    chip.setAttribute("aria-pressed",cfg.compare.includes(a.id)?"true":"false");
     chip.className="chip"+(cfg.compare.includes(a.id)?" sel":"")+(r?"":" off");
     chip.textContent=(a.leader?"★":"")+provName(a.provider)+"·"+a.label+(r?"":"（"+readyWhy(a)+"）");
     chip.onclick=()=>{
@@ -732,10 +815,19 @@ function bubbleHTML(m){
 function renderMessages(){
   const c=convs.find(x=>x.id===activeId),box=$("#messages");
   if(!c||!c.messages.length){
-    box.innerHTML=`<div class="msg assistant"><div class="bubble"><div class="who">開始使用</div>
-      <p>1. 點「平台與賬號」：登錄或填 Key，選一個賬號設為主號（領導角色）。</p>
-      <p>2. 同平台賬號自動成組，★ 是組長；各平台組長組成「組長組」。</p>
-      <p>3. 用「主號指揮」只跟主號說任務，它會派工給他們並彙總回你；也可以切換其他模式直接聊。</p></div></div>`;
+    const anyReady=accounts.some(ready),m=mainAccount(),mainReady=ready(m);
+    box.innerHTML=`<div class="msg assistant"><div class="bubble"><div class="who">開始使用 · 三步</div>
+      <div class="steps">
+        <button type="button" data-step="key" class="${anyReady?"done":""}">${anyReady?"✓":"1."} 登錄或填 Key（至少一個賬號就緒）</button>
+        <button type="button" data-step="main" class="${mainReady?"done":""}">${mainReady?"✓":"2."} 設定主號（領導角色，只跟它溝通）</button>
+        <button type="button" data-step="task">3. 給主號發第一個任務（它派工給組長組並彙總）</button>
+      </div>
+      <p class="small" style="margin-top:10px">同平台賬號自動成組，★ 是組長；各平台組長組成「組長組」。也可以切換其他模式直接聊。</p></div></div>`;
+    box.querySelectorAll("[data-step]").forEach(b=>b.onclick=()=>{
+      if(b.dataset.step==="task"&&mainReady){cfg.mode="chief";saveCfg();renderTop();$("#prompt").focus();}
+      else{renderCards();$("#drawer").classList.add("on");
+        if(b.dataset.step==="main")$("#mainAccountSel")?.focus();}
+    });
     return;
   }
   box.innerHTML=c.messages.map(m=>`<div class="msg ${esc(m.role)}">${bubbleHTML(m)}</div>`).join("");
@@ -747,14 +839,24 @@ function newConv(){
   convs.unshift(c);activeId=c.id;saveConvs();renderConvList();renderMessages();
   $("#sidebar").classList.remove("on");$("#prompt").focus();
 }
+function openProviderSet(){
+  if(Array.isArray(cfg.openProviders))return new Set(cfg.openProviders);
+  // 默認只展開有就緒賬號的平台
+  return new Set(PROVIDERS.filter(p=>groupOf(p.id).some(ready)).map(p=>p.id));
+}
 function renderCards(){
+  const open=openProviderSet();
   $("#providerCards").innerHTML=PROVIDERS.map(p=>{
-    const g=groupOf(p.id);
-    return `<div class="provCard"><h3>${esc(p.name)} 組
-      <span class="badge">${g.length} 賬號</span></h3>
+    const g=groupOf(p.id),r=g.filter(ready).length,isOpen=open.has(p.id);
+    return `<div class="provCard${isOpen?" open":""}" data-prov="${p.id}">
+      <button type="button" class="provHead" data-prov-head="${p.id}" aria-expanded="${isOpen}">
+        <span>${esc(p.name)} 組 <span class="badge">${g.length} 賬號${r?" · "+r+" 就緒":""}</span></span>
+        <span class="chev">▸</span></button>
+      <div class="provBody">
       <div class="small">${esc(p.note)}</div>
       ${g.map(a=>accountCard(p,a)).join("")}
       <div class="row"><button data-add="${p.id}">＋ 添加賬號到本組</button></div>
+      </div>
     </div>`;
   }).join("");
   bindCards();
@@ -771,8 +873,9 @@ function accountCard(p,a){
       :`<span class="warn">未登錄</span>`;
     return `<div class="provCard" data-acc="${a.id}">
       <h3>${esc(a.label)} ${badge}</h3><div class="small">${st}${cg.email?" · "+esc(cg.email):""}</div>
-      <label>賬號備註名</label><input data-f="label" value="${esc(a.label)}">
-      <label>模型名</label><input data-f="model" value="${esc(a.model)}" placeholder="登錄後拉取模型選擇，或手填">
+      <div class="small">${esc(usageText(a))}</div>
+      <label for="${a.id}-label">賬號備註名</label><input id="${a.id}-label" data-f="label" value="${esc(a.label)}">
+      <label for="${a.id}-model">模型名</label><input id="${a.id}-model" data-f="model" value="${esc(a.model)}" placeholder="登錄後拉取模型選擇，或手填">
       <div class="row">
         <button data-act="login" class="primary">${cg.signedIn?"重新登錄":"Continue with ChatGPT"}</button>
         <button data-act="models">拉取模型</button>
@@ -784,13 +887,14 @@ function accountCard(p,a){
   }
   return `<div class="provCard" data-acc="${a.id}">
     <h3>${esc(a.label)} ${badge}</h3>
-    <label>賬號備註名</label><input data-f="label" value="${esc(a.label)}">
-    <label>API 地址（Base URL）</label>
-    <input data-f="base" value="${esc(a.base)}" placeholder="https://…" autocomplete="off" spellcheck="false">
-    <label>模型名</label>
-    <input data-f="model" value="${esc(a.model)}" placeholder="拉取模型後選擇，或手填" autocomplete="off" spellcheck="false">
-    <label>API Key ${a.hasKey?"（已保存，留空不改）":""}</label>
-    <input data-f="key" type="password" value="" placeholder="${a.hasKey?"已保存，輸入新 Key 才覆蓋":"只存本機，不上傳"}" autocomplete="off">
+    <div class="small">${esc(usageText(a))}</div>
+    <label for="${a.id}-label">賬號備註名</label><input id="${a.id}-label" data-f="label" value="${esc(a.label)}">
+    <label for="${a.id}-base">API 地址（Base URL）</label>
+    <input id="${a.id}-base" data-f="base" value="${esc(a.base)}" placeholder="https://…" autocomplete="off" spellcheck="false">
+    <label for="${a.id}-model">模型名</label>
+    <input id="${a.id}-model" data-f="model" value="${esc(a.model)}" placeholder="拉取模型後選擇，或手填" autocomplete="off" spellcheck="false">
+    <label for="${a.id}-key">API Key ${a.hasKey?"（已保存，留空不改）":""}</label>
+    <input id="${a.id}-key" data-f="key" type="password" value="" placeholder="${a.hasKey?"已保存，輸入新 Key 才覆蓋":"只存本機，不上傳"}" autocomplete="off">
     <div class="row">
       <button data-act="models">拉取模型／測試</button>
       ${a.hasKey?`<button data-act="clearkey">清除 Key</button>`:""}
@@ -806,9 +910,18 @@ async function saveAccountCard(card){
   if(keyEl&&keyEl.value.trim())body.key=keyEl.value.trim();
   const j=await api("/api/account",body);
   await loadState();
+  showToast("已保存");
   if(j.keyCleared)setStatus(`<span class="warn">API 地址主機已變更，原 Key 已清除，請重新填寫。</span>`);
 }
 function bindCards(){
+  document.querySelectorAll("[data-prov-head]").forEach(b=>b.onclick=()=>{
+    const open=openProviderSet(),pid=b.dataset.provHead;
+    if(open.has(pid))open.delete(pid);else open.add(pid);
+    cfg.openProviders=[...open];saveCfg();
+    const card=b.closest(".provCard");
+    card.classList.toggle("open",open.has(pid));
+    b.setAttribute("aria-expanded",open.has(pid)?"true":"false");
+  });
   document.querySelectorAll("[data-add]").forEach(b=>b.onclick=async()=>{
     const pid=b.dataset.add,cur=groupOf(pid)[0];
     await api("/api/account",{provider:pid,label:"",base:cur?.base||"",model:cur?.model||""});
@@ -874,6 +987,7 @@ function fillModelList(models){
 }
 async function runOne(acc,holder,history,opts={}){
   const ctl=new AbortController();controllers.push(ctl);
+  costTick();
   seatWork(acc.id,opts.work||"thinking",opts.workNote||"");
   let accText="",rsn="",err="";
   const paint=()=>{
@@ -899,6 +1013,12 @@ async function runOne(acc,holder,history,opts={}){
         const data=line.slice(5).trim();if(data==="[DONE]")continue;
         let j;try{j=JSON.parse(data);}catch{continue;}
         if(j.error)err=j.error;
+        if(j.usage){costTick(j.usage);
+          const live=accById(acc.id);
+          if(live){live.usage=live.usage||{calls:0,promptTokens:0,completionTokens:0,tokenCalls:0};
+            live.usage.calls++;
+            if(j.usage.reported){live.usage.promptTokens+=j.usage.promptTokens||0;
+              live.usage.completionTokens+=j.usage.completionTokens||0;live.usage.tokenCalls++;}}}
         if(j.t||j.r){accText+=j.t||"";rsn+=j.r||"";paint();
           seatWork(acc.id,opts.stickyWork||"streaming","",accText.length);}
       }
@@ -947,7 +1067,9 @@ async function sendChief(conv,text,history){
   const main=mainAccount();
   const box=$("#messages");
   const card=document.createElement("div");card.className="dispatch";
-  taskState.seats={};taskState.links=new Set();setPhase("planning");renderRoundtable();
+  taskState.seats={};taskState.links=new Set();
+  costReset(4+2*(cfg.maxWorkers||6)+2); // 上限估算：規劃含工具輪次+派工+驗收+返工+彙總
+  setPhase("planning");renderRoundtable();
   card.innerHTML=`<h4>主號指揮 · ${esc(provName(main.provider))} · ${esc(main.label)}</h4>
     <div class="rt-stepper" style="margin:0 0 8px">${stepperHTML()}</div>
     <div class="plan">主號正在理解任務並規劃派工…</div><div class="tools"></div><div class="workers"></div>`;
@@ -979,6 +1101,7 @@ async function sendChief(conv,text,history){
   if(!roster.workers.length){
     planEl.textContent="目前沒有其他就緒賬號可派工，主號直接回答。先登錄／填好其他賬號後，主號就能派工給他們。";
     box.appendChild(finalHolder);
+    costSetCap(1);
     setPhase("synthesizing");
     const out=await runOne(main,finalHolder,history,{chief:true,work:"synthesizing"});
     setPhase(out.ok?"done":"failed");
@@ -1093,6 +1216,7 @@ ${historyText?"最近對話：\n"+historyText+"\n\n":""}操作人任務：${text
     return;
   }
   if(plan.directAnswer&&!plan.assignments.length){
+    costSetCap(planCalls);
     planEl.textContent="主號判斷：此任務不需要派工，直接回答。"+(plan.summary?" "+plan.summary:"");
     box.appendChild(finalHolder);
     finalHolder.innerHTML=bubbleHTML({role:"assistant",provider:main.provider,
@@ -1129,6 +1253,7 @@ ${historyText?"最近對話：\n"+historyText+"\n\n":""}操作人任務：${text
   }
   const reviewOn=cfg.chiefReview!==false;
   const estimateMax=planCalls+jobs.length+1+(reviewOn?1+(cfg.maxWorkers||6):0);
+  costSetCap(estimateMax);
   planEl.textContent=`主號規劃：${plan.summary||"已拆解任務"}\n派工 ${jobs.length} 個賬號並行執行${first.truncated?"（已達每次派工上限，其餘未派）":""}，預估總調用上限 ${estimateMax} 次（規劃 ${planCalls}＋成員 ${jobs.length}＋彙總 1${reviewOn?"＋驗收 1＋返工最多 "+(cfg.maxWorkers||6):""}；實際以執行為準），原任務會發給每位成員：\n`+
     jobs.map((j,i)=>`${i+1}. ${provName(j.acc.provider)}·${j.acc.label} ← ${j.task}`).join("\n");
   if(cfg.chiefConfirm){
@@ -1278,6 +1403,7 @@ async function send(){
   const history=conv.messages.filter(m=>m.role==="user"||m.role==="assistant")
     .map(m=>({role:m.role,content:m.content}));
   const box=$("#messages"),holders={};
+  if(cfg.mode!=="chief")costReset(targets().length);
   if(cfg.mode==="chief"){
     try{await sendChief(conv,text,history);}catch(e){
       setStatus(`<span class="err">主號指揮失敗：${esc(friendlyErr(e.message))}</span>`);

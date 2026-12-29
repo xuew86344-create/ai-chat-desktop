@@ -133,12 +133,12 @@ func TestParseStreamResponses(t *testing.T) {
 		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"lo\"}\n\n" +
 		"data: {\"type\":\"response.completed\"}\n\n"
 	var out string
-	err := parseStream("chatgpt", strings.NewReader(sse), func(t, r string) { out += t })
+	_, err := parseStream("chatgpt", strings.NewReader(sse), func(t, r string) { out += t })
 	if err != nil || out != "Hello" {
 		t.Fatalf("out=%q err=%v", out, err)
 	}
 	// 未收到 completed 應報錯
-	err = parseStream("chatgpt", strings.NewReader(
+	_, err = parseStream("chatgpt", strings.NewReader(
 		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\n\n"),
 		func(t, r string) {})
 	if err == nil {
@@ -459,5 +459,91 @@ func TestAccountHealth(t *testing.T) {
 	b, _ := os.ReadFile(app.dataFile)
 	if !strings.Contains(string(b), `"last_error"`) {
 		t.Fatal("health not persisted")
+	}
+}
+
+
+func TestUsageAccounting(t *testing.T) {
+	// 三格式解析
+	u, err := parseStream("custom", strings.NewReader(
+		"data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n"+
+			"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7}}\n\n"+
+			"data: [DONE]\n\n"), func(t, r string) {})
+	if err != nil || !u.reported || u.prompt != 11 || u.completion != 7 {
+		t.Fatalf("openai usage wrong: %+v %v", u, err)
+	}
+	u, err = parseStream("claude", strings.NewReader(
+		"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":20,\"output_tokens\":1}}}\n\n"+
+			"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"好\"}}\n\n"+
+			"data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":9}}\n\n"+
+			"data: {\"type\":\"message_stop\"}\n\n"), func(t, r string) {})
+	if err != nil || !u.reported || u.prompt != 20 || u.completion != 9 {
+		t.Fatalf("claude usage wrong: %+v %v", u, err)
+	}
+	u, err = parseStream("chatgpt", strings.NewReader(
+		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"好\"}\n\n"+
+			"data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":30,\"output_tokens\":5}}}\n\n"),
+		func(t, r string) {})
+	if err != nil || !u.reported || u.prompt != 30 || u.completion != 5 {
+		t.Fatalf("responses usage wrong: %+v %v", u, err)
+	}
+	// 無 usage：reported=false
+	u, _ = parseStream("custom", strings.NewReader(
+		"data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\ndata: [DONE]\n\n"), func(t, r string) {})
+	if u.reported {
+		t.Fatalf("no-usage should not report tokens: %+v", u)
+	}
+
+	// 落賬累計：有 usage 一次 + 無 usage 一次，只計 calls 不編 tokens
+	withUsage := true
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if so, ok := body["stream_options"].(map[string]any); !ok || so["include_usage"] != true {
+			t.Errorf("stream_options.include_usage missing: %v", body["stream_options"])
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n")
+		if withUsage {
+			fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7}}\n\n")
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+	app := testApp(t)
+	post(t, app, "/api/account", fmt.Sprintf(
+		`{"id":"custom-1","provider":"custom","label":"本機","base":%q,"model":"m1","key":"SECRET-KEY"}`,
+		upstream.URL+"/v1"))
+	chat := func() string {
+		rec := post(t, app, "/api/chat",
+			`{"accountId":"custom-1","model":"m1","messages":[{"role":"user","content":"hi"}],"temperature":0.7}`)
+		return rec.Body.String()
+	}
+	body := chat()
+	if !strings.Contains(body, `"usage"`) || !strings.Contains(body, `"promptTokens":11`) {
+		t.Fatalf("SSE usage event missing: %s", body)
+	}
+	withUsage = false
+	chat()
+	acc, _ := app.account("custom-1")
+	us := acc.Usage
+	if us.Calls != 2 || us.TokenCalls != 1 || us.PromptTokens != 11 ||
+		us.CompletionTokens != 7 || us.LastAt == 0 {
+		t.Fatalf("usage accumulation wrong: %+v", us)
+	}
+	// state 暴露 usage 且不洩 Key；持久化
+	req := httptest.NewRequest("GET", "/api/state", nil)
+	req.Host = "127.0.0.1:17890"
+	req.Header.Set("X-AIChat-Token", "test-token")
+	rec := httptest.NewRecorder()
+	app.routes().ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), `"usage"`) ||
+		!strings.Contains(rec.Body.String(), `"promptTokens":11`) ||
+		strings.Contains(rec.Body.String(), "SECRET-KEY") {
+		t.Fatalf("state usage/leak wrong: %s", rec.Body)
+	}
+	b, _ := os.ReadFile(app.dataFile)
+	if !strings.Contains(string(b), `"prompt_tokens": 11`) {
+		t.Fatal("usage not persisted")
 	}
 }
