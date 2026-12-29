@@ -29,8 +29,8 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"regexp"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -89,6 +89,15 @@ func (c *ChatGPTCred) planUsage() bool {
 	return false
 }
 
+// Health 賬號健康：最近成功/失敗/延遲/429 冷卻，供圓桌狀態燈。
+type Health struct {
+	LastOkAt      int64  `json:"last_ok_at,omitempty"`
+	LastErrorAt   int64  `json:"last_error_at,omitempty"`
+	LastError     string `json:"last_error,omitempty"`
+	LastLatencyMs int64  `json:"last_latency_ms,omitempty"`
+	CooldownUntil int64  `json:"cooldown_until,omitempty"`
+}
+
 type Account struct {
 	ID       string       `json:"id"`
 	Provider string       `json:"provider"`
@@ -98,6 +107,7 @@ type Account struct {
 	Key      string       `json:"key,omitempty"`
 	Leader   bool         `json:"leader,omitempty"` // 本平台組的組長（每組一位）
 	ChatGPT  *ChatGPTCred `json:"chatgpt,omitempty"`
+	Health   Health       `json:"health,omitempty"`
 }
 
 type Store struct {
@@ -326,6 +336,11 @@ func publicAccount(acc Account) map[string]any {
 		"id": acc.ID, "provider": acc.Provider, "label": acc.Label,
 		"base": acc.Base, "model": acc.Model, "hasKey": acc.Key != "",
 		"leader": acc.Leader,
+		"health": map[string]any{
+			"lastOkAt": acc.Health.LastOkAt, "lastErrorAt": acc.Health.LastErrorAt,
+			"lastError": acc.Health.LastError, "lastLatencyMs": acc.Health.LastLatencyMs,
+			"cooldownUntil": acc.Health.CooldownUntil,
+		},
 	}
 	if acc.Provider == "chatgpt" {
 		cg := acc.ChatGPT
@@ -569,12 +584,58 @@ func upstreamHeaders(acc Account) http.Header {
 	return h
 }
 
+type upstreamStatusError struct {
+	status     int
+	retryAfter int64 // 秒，0=無
+	msg        string
+}
+
+func (e *upstreamStatusError) Error() string { return fmt.Sprintf("%d %s", e.status, e.msg) }
+
 func upstreamErr(status int, body []byte) error {
 	msg := strings.TrimSpace(string(body))
 	if len(msg) > 500 {
 		msg = msg[:500]
 	}
-	return fmt.Errorf("%d %s", status, msg)
+	return &upstreamStatusError{status: status, msg: msg}
+}
+
+// recordHealth 更新賬號健康並持久化；錯誤摘要截斷且剝除 Key 原文。
+func (a *App) recordHealth(id, key string, err error, latency time.Duration) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for i := range a.store.Accounts {
+		if a.store.Accounts[i].ID != id {
+			continue
+		}
+		h := &a.store.Accounts[i].Health
+		h.LastLatencyMs = latency.Milliseconds()
+		now := time.Now().Unix()
+		if err == nil {
+			h.LastOkAt = now
+			h.LastError, h.LastErrorAt, h.CooldownUntil = "", 0, 0
+		} else {
+			h.LastErrorAt = now
+			msg := err.Error()
+			if key != "" {
+				msg = strings.ReplaceAll(msg, key, "***")
+			}
+			if len(msg) > 200 {
+				msg = msg[:200]
+			}
+			h.LastError = msg
+			var ue *upstreamStatusError
+			if errors.As(err, &ue) && ue.status == 429 {
+				secs := ue.retryAfter
+				if secs <= 0 {
+					secs = 60
+				}
+				h.CooldownUntil = now + secs
+			}
+		}
+		_ = a.saveLocked()
+		return
+	}
 }
 
 func (a *App) handleModels(w http.ResponseWriter, r *http.Request) {
@@ -701,9 +762,13 @@ func (a *App) handleChat(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+	start := time.Now()
 	err := a.streamChat(r.Context(), acc, req, func(t, rs string) {
 		emit(map[string]string{"t": t, "r": rs})
 	})
+	if err == nil || !errors.Is(r.Context().Err(), context.Canceled) {
+		a.recordHealth(acc.ID, acc.Key, err, time.Since(start))
+	}
 	if err != nil {
 		emit(map[string]string{"error": err.Error()})
 	}
@@ -804,7 +869,17 @@ func (a *App) streamChat(ctx context.Context, acc Account, req chatReq,
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return upstreamErr(resp.StatusCode, b)
+		err := upstreamErr(resp.StatusCode, b)
+		if ue, ok := err.(*upstreamStatusError); ok {
+			if ra := resp.Header.Get("Retry-After"); ra != "" {
+				if secs, e := strconv.ParseInt(strings.TrimSpace(ra), 10, 64); e == nil && secs > 0 {
+					ue.retryAfter = secs
+				} else if t, e := http.ParseTime(ra); e == nil {
+					ue.retryAfter = int64(time.Until(t).Seconds())
+				}
+			}
+		}
+		return err
 	}
 	return parseStream(acc.Provider, resp.Body, onDelta)
 }
@@ -1434,7 +1509,6 @@ func (a *App) handleExport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"path": path})
 }
 
-
 /* ---------------- 主號只讀工具（Agent 化） ----------------
    只讀、無寫入：fetch_url（僅 https 公網）、list_files / read_file（限工作目錄）。
    文件工具的 root 由操作人在設定填寫，前端覆寫主號給的 root，防止主號自選目錄。 */
@@ -1813,7 +1887,6 @@ func (a *App) toolReadFile(w http.ResponseWriter, root, path string) {
 		"text": text, "chars": len([]rune(text)), "truncated": truncated,
 	})
 }
-
 
 func (a *App) routes() http.Handler {
 	mux := http.NewServeMux()

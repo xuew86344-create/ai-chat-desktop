@@ -221,6 +221,64 @@
     #sidebar,#topbar,#composerInner,#drawer{backdrop-filter:none;-webkit-backdrop-filter:none}
     #sidebar{background:var(--panel2)} #topbar,#composerInner{background:var(--panel)}
   }
+
+  /* Roundtable room (圓桌房間) */
+  #chiefInfo{display:none;align-items:center;gap:8px;font-size:13.5px;font-weight:600;color:var(--accent);
+    background:var(--accent-soft);border-radius:999px;padding:6px 13px;white-space:nowrap}
+  #roundtable{display:none;border-bottom:1px solid var(--separator);padding:10px 16px 12px;
+    background:radial-gradient(760px 300px at 50% -80px,var(--accent-soft),transparent 65%),var(--panel2)}
+  #roundtable.on{display:block}
+  .rt-head{max-width:1120px;margin:0 auto 8px;display:flex;align-items:center;gap:10px}
+  .rt-head .rt-title{font-size:13px;font-weight:700;letter-spacing:.04em}
+  .rt-head button{margin-left:auto;padding:4px 10px;font-size:12px}
+  .rt-stepper{max-width:1120px;margin:0 auto 10px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+  .rt-step{padding:4px 12px;border-radius:999px;border:1px solid var(--separator);
+    color:var(--muted);font-size:12px;font-weight:600;transition:all .25s ease}
+  .rt-step.on{background:var(--accent);color:#fff;border-color:transparent;transform:scale(1.06)}
+  .rt-step.done{color:var(--ok);border-color:var(--ok)}
+  .rt-arrow{color:var(--faint);font-size:11px}
+  .rt-tables{max-width:1120px;margin:0 auto;display:grid;grid-template-columns:1fr 1.25fr 1.25fr;gap:12px}
+  .rt-table{background:var(--panel);border:1px solid var(--separator);border-radius:46%/38%;
+    padding:18px 14px 16px;text-align:center;box-shadow:0 4px 18px rgba(0,0,0,.05)}
+  .rt-tname{font-size:11.5px;font-weight:750;letter-spacing:.1em;color:var(--muted);margin-bottom:10px}
+  .rt-seats{display:flex;flex-wrap:wrap;gap:10px 8px;justify-content:center}
+  .seat{width:74px;background:none;border:0;padding:4px 2px;border-radius:14px;cursor:pointer;
+    display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;color:var(--muted)}
+  .seat:hover{background:var(--fill2)}
+  .seat .av{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;color:#fff;
+    font-weight:750;font-size:15px;position:relative;transition:box-shadow .25s ease}
+  .seat .dot{position:absolute;right:-1px;bottom:-1px;width:12px;height:12px;border-radius:50%;
+    border:2px solid var(--panel)}
+  .dot.g{background:#30d158}.dot.gr{background:#aeaeb2}.dot.y{background:#ffd60a}.dot.r{background:#ff453a}
+  .seat .nm{font-weight:650;color:var(--text);max-width:72px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .seat .md{max-width:72px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:10px}
+  .seat .st{font-size:10px;min-height:13px}
+  .seat .tag{font-size:9.5px;font-weight:700;border-radius:6px;padding:1px 6px;background:var(--fill)}
+  .seat .tag.sub{background:rgba(191,90,242,.18);color:#bf5af2}
+  .seat .mark{position:absolute;top:-7px;right:-7px;width:19px;height:19px;border-radius:50%;
+    display:grid;place-items:center;font-size:11px;font-weight:800;color:#fff;z-index:2}
+  .mark.ok{background:#30d158}.mark.bad{background:#ff453a}.mark.tool{background:#ff9f0a}
+  .mark.eye{background:#0a84ff}.mark.rev{background:#ff453a}
+  @keyframes rt-bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
+  @keyframes rt-pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.14)}}
+  @keyframes rt-ripple{0%{box-shadow:0 0 0 0 rgba(10,132,255,.45)}100%{box-shadow:0 0 0 13px rgba(10,132,255,0)}}
+  @keyframes rt-pop{0%{transform:scale(.4);opacity:0}70%{transform:scale(1.25)}100%{transform:scale(1);opacity:1}}
+  @keyframes rt-shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-3px)}75%{transform:translateX(3px)}}
+  .seat[data-work="idle"] .av{animation:rt-bob 3.2s ease-in-out infinite}
+  .seat[data-work="thinking"] .av,.seat[data-work="planning"] .av,.seat[data-work="reviewing"] .av,
+  .seat[data-work="synthesizing"] .av{animation:rt-pulse 1.05s ease-in-out infinite;
+    box-shadow:0 0 0 5px var(--accent-soft)}
+  .seat[data-work="streaming"] .av{animation:rt-ripple 1s ease-out infinite}
+  .seat[data-work="tooling"] .av{animation:rt-pulse 1.3s ease-in-out infinite;box-shadow:0 0 0 5px rgba(255,159,10,.25)}
+  .seat[data-work="failed"] .av{animation:rt-shake .35s ease 2}
+  .seat .mark{animation:rt-pop .35s ease}
+  .seat.linked .av{box-shadow:0 0 0 3px var(--accent)}
+  .seat.linked .st{color:var(--accent);font-weight:700}
+  .seat.dim{opacity:.55}
+  .rt-card{max-width:1120px;margin:10px auto 0;background:var(--panel);border:1px solid var(--separator);
+    border-radius:14px;padding:12px 14px;font-size:13px}
+  .rt-card .row button{flex:0 0 auto}
+  @media (max-width:900px){.rt-tables{grid-template-columns:1fr}.rt-table{border-radius:26px}}
 </style>
 </head>
 <body>
@@ -244,6 +302,7 @@
   <main id="main">
     <div id="topbar">
       <button id="menuBtn" aria-label="對話列表"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg></button>
+      <span id="chiefInfo"></span>
       <select id="providerSel" title="平台（組）"></select>
       <select id="accountSel" title="賬號（★為組長）"></select>
       <input id="modelInput" list="modelList" placeholder="模型名（可拉取或手填）" autocomplete="off">
@@ -259,6 +318,7 @@
       <button id="settingsBtn"><svg class="icon small-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/></svg>平台與賬號</button>
     </div>
     <div id="status"></div>
+    <div id="roundtable"></div>
     <div id="messages"></div>
     <div id="composer">
       <div id="composerInner">
@@ -365,7 +425,7 @@ function friendlyErr(m){
   return m;
 }
 let accounts=[],system="",temperature=0.7,mainAccountId="",nativeMode=false;
-let cfg=load("aichat.desktop.cfg",{provider:"chatgpt",accountId:"",mode:"chief",compare:[],autoFallback:true,maxWorkers:6,chiefConfirm:false,chiefTools:true,chiefReview:true,workDir:""});
+let cfg=load("aichat.desktop.cfg",{provider:"chatgpt",accountId:"",mode:"chief",compare:[],autoFallback:true,maxWorkers:6,chiefConfirm:false,chiefTools:true,chiefReview:true,workDir:"",roundtable:true});
 const sessionToken=(()=>{const t=new URLSearchParams(location.search).get("t");
   if(t){sessionStorage.setItem("aichat.token",t);history.replaceState(null,"",location.pathname);}
   return sessionStorage.getItem("aichat.token")||"";})();
@@ -374,6 +434,7 @@ if(!cfg.maxWorkers)cfg.maxWorkers=6;
 if(cfg.chiefTools===undefined)cfg.chiefTools=true;
 if(cfg.chiefReview===undefined)cfg.chiefReview=true;
 if(cfg.workDir===undefined)cfg.workDir="";
+if(cfg.roundtable===undefined)cfg.roundtable=true;
 let convs=load("aichat.desktop.conv",[]);
 let activeId=convs[0]?.id||null;
 let controllers=[];
@@ -433,7 +494,16 @@ function renderTop(){
   $("#autoFallback").checked=!!cfg.autoFallback;$("#chiefConfirm").checked=!!cfg.chiefConfirm;
   $("#chiefTools").checked=cfg.chiefTools!==false;$("#chiefReview").checked=cfg.chiefReview!==false;
   if(document.activeElement!==$("#workDir"))$("#workDir").value=cfg.workDir||"";
-  renderCompareBar();renderModeHint();renderMainCard();renderMainSelect();
+  const chiefMode=cfg.mode==="chief";
+  for(const id of ["#providerSel","#accountSel","#modelInput","#fetchModels"])
+    $(id).style.display=chiefMode?"none":"";
+  const ci=$("#chiefInfo"),m=mainAccount();
+  ci.style.display=chiefMode?"inline-flex":"none";
+  ci.innerHTML=chiefMode?(m?`主號：${esc(provName(m.provider))}·${esc(m.label)} · 派工上限 ${cfg.maxWorkers||6}`
+    :"主號：未設定")+` <button id="rtShow" style="padding:2px 8px;font-size:11px">${cfg.roundtable===false?"顯示圓桌":"圓桌"}</button>`:"";
+  const rs=$("#rtShow");
+  if(rs)rs.onclick=()=>{cfg.roundtable=cfg.roundtable===false;saveCfg();renderTop();};
+  renderCompareBar();renderModeHint();renderMainCard();renderMainSelect();renderRoundtable();
 }
 const mainAccount=()=>accById(mainAccountId);
 function renderMainCard(){
@@ -459,6 +529,137 @@ function renderMainSelect(){
   sel.innerHTML=`<option value="">（未設定）</option>`+accounts.map(a=>
     `<option value="${a.id}" ${a.id===mainAccountId?"selected":""}>${esc(provName(a.provider))} · ${esc(a.label)}${a.leader?" ★組長":""}${ready(a)?" ✓":"（"+esc(readyWhy(a))+"）"}</option>`).join("");
   $("#maxWorkersSel").value=String(cfg.maxWorkers||6);
+}
+
+/* ---------- 圓桌房間：三桌座位 + 任務狀態機 ---------- */
+const PROV_COLOR={chatgpt:"#10a37f",gemini:"#7d5cff",glm:"#ff9f0a",groq:"#30b0c7",
+  amd:"#bf5af2",openrouter:"#5e5ce6",deepseek:"#4d6bfe",kimi:"#ac8e68",qwen:"#ff6482",
+  openai:"#8e8e93",claude:"#d97757",custom:"#64d2ff"};
+const PHASES=[["planning","規劃"],["tooling","查證"],["dispatching","派工"],
+  ["reviewing","驗收"],["synthesizing","彙總"]];
+const taskState={phase:"idle",seats:{},links:new Set()};
+let rtSelected="";
+function setPhase(phase){
+  taskState.phase=phase;
+  document.querySelectorAll(".rt-step").forEach(el=>{
+    const i=PHASES.findIndex(x=>x[0]===el.dataset.phase);
+    const cur=PHASES.findIndex(x=>x[0]===phase);
+    el.classList.toggle("on",el.dataset.phase===phase);
+    el.classList.toggle("done",cur>i||phase==="done");
+  });
+  const cardStep=document.querySelector(".dispatch .rt-stepper");
+  if(cardStep)cardStep.innerHTML=stepperHTML();
+}
+function stepperHTML(){
+  return PHASES.map(([id,name],i)=>{
+    const cur=PHASES.findIndex(x=>x[0]===taskState.phase);
+    const cls=id===taskState.phase?"on":(cur>i||taskState.phase==="done"?"done":"");
+    return `${i?'<span class="rt-arrow">→</span>':""}<span class="rt-step ${cls}" data-phase="${id}">${name}</span>`;
+  }).join("");
+}
+function seatWork(id,work,note,chars){
+  taskState.seats[id]={work,note:note||"",chars:chars||0};
+  const el=document.querySelector(`.seat[data-seat="${CSS.escape(id)}"]`);
+  if(el)paintSeat(el,accById(id));
+}
+function linkSeat(id,on){
+  if(on)taskState.links.add(id);else taskState.links.delete(id);
+  const el=document.querySelector(`.seat[data-seat="${CSS.escape(id)}"]`);
+  if(el)el.classList.toggle("linked",!!on);
+}
+function healthLight(a){
+  const h=a.health||{},now=Math.floor(Date.now()/1000);
+  if(h.cooldownUntil>now)return["y",`限流冷卻 ${h.cooldownUntil-now}s`];
+  if(!ready(a))return["gr",readyWhy(a)];
+  if(h.lastErrorAt&&h.lastErrorAt>(h.lastOkAt||0))return["r","最近失敗"];
+  return["g","就緒"];
+}
+const WORK_LABEL={idle:"空閒",thinking:"思考中…",planning:"規劃中…",tooling:"調工具",
+  dispatching:"待派工",streaming:"輸出中",reviewing:"驗收中…",synthesizing:"彙總中…",
+  revise:"返工中",done:"完成",failed:"失敗"};
+function seatHTML(a,opts={}){
+  const[light,why]=healthLight(a);
+  const w=taskState.seats[a.id]||{work:"idle"};
+  const mark=w.work==="done"?'<span class="mark ok">✓</span>'
+    :w.work==="failed"?'<span class="mark bad">✕</span>'
+    :w.work==="tooling"?'<span class="mark tool">⚒</span>'
+    :w.work==="reviewing"?'<span class="mark eye">◎</span>'
+    :w.work==="revise"?'<span class="mark rev">↩</span>':"";
+  const tag=a.provider==="chatgpt"?'<span class="tag sub">訂閱</span>':'<span class="tag">API</span>';
+  const st=w.note||(w.work==="streaming"?`輸出中 ${w.chars||0} 字`:WORK_LABEL[w.work]||"");
+  return `<button class="seat${ready(a)?"":" dim"}${taskState.links.has(a.id)?" linked":""}"
+    data-seat="${esc(a.id)}" data-work="${esc(w.work)}" title="${esc(provName(a.provider))} · ${esc(a.label)} · ${esc(why)}">
+    <span class="av" style="background:${PROV_COLOR[a.provider]||"#8e8e93"}">${esc((provName(a.provider)||"?").slice(0,1))}${mark}<span class="dot ${light}"></span></span>
+    <span class="nm">${opts.chief?"👑 ":""}${a.leader?"★ ":""}${esc(a.label)}</span>
+    <span class="md">${esc(a.model||"未選模型")}</span>
+    <span class="st">${esc(st)}</span>${tag}</button>`;
+}
+function paintSeat(el,a){
+  if(!el||!a)return;
+  const tmp=document.createElement("div");
+  tmp.innerHTML=seatHTML(a,{chief:a.id===mainAccountId});
+  const fresh=tmp.firstElementChild;
+  el.replaceWith(fresh);
+  bindSeat(fresh);
+}
+function bindSeat(el){
+  if(!el)return;
+  el.onclick=()=>{rtSelected=rtSelected===el.dataset.seat?"":el.dataset.seat;renderRoundtable();};
+}
+function renderRoundtable(){
+  const box=$("#roundtable");if(!box)return;
+  const on=cfg.mode==="chief"&&cfg.roundtable!==false;
+  box.classList.toggle("on",on);
+  if(!on){box.innerHTML="";return;}
+  const main=mainAccount();
+  const leaderSeats=leaders().filter(a=>a.id!==mainAccountId);
+  const memberSeats=accounts.filter(a=>!a.leader&&a.id!==mainAccountId);
+  const emptyChair=name=>`<div class="seat dim"><span class="av" style="background:#c7c7cc">${esc(name[0])}<span class="dot gr"></span></span>
+    <span class="nm">${esc(name)}</span><span class="md">Agent CLI</span><span class="st">未接入</span><span class="tag">空椅</span></div>`;
+  let card="";
+  const sel=accById(rtSelected);
+  if(sel){
+    const[light,why]=healthLight(sel),h=sel.health||{};
+    card=`<div class="rt-card"><strong>${esc(provName(sel.provider))} · ${esc(sel.label)}</strong>
+      ${sel.leader?" ★組長":""}${sel.id===mainAccountId?" · 主號":""} · 模型 ${esc(sel.model||"未選")}
+      · 鏈接：${esc(why)}${h.lastLatencyMs?` · 上次延遲 ${h.lastLatencyMs}ms`:""}
+      ${h.lastError?`<div class="small err">最近錯誤：${esc(h.lastError)}</div>`:""}
+      <div class="row">
+        ${sel.id!==mainAccountId?`<button data-rt="main">設為主號</button>`:""}
+        ${!sel.leader?`<button data-rt="leader">設為組長</button>`:""}
+        <button data-rt="settings">去設定</button>
+        <button data-rt="close">關閉</button>
+      </div></div>`;
+  }
+  box.innerHTML=`
+    <div class="rt-head"><span class="rt-title">圓桌房間</span>
+      <span class="small">Agent 一桌 · LLM 組長一桌 · API 成員一桌</span>
+      <button id="rtToggle">收起</button></div>
+    <div class="rt-stepper">${stepperHTML()}</div>
+    <div class="rt-tables">
+      <div class="rt-table"><div class="rt-tname">AGENT 桌</div><div class="rt-seats">
+        ${main?seatHTML(main,{chief:true}):'<div class="seat dim"><span class="av" style="background:#c7c7cc">主<span class="dot gr"></span></span><span class="nm">未設主號</span><span class="st">去設定選主號</span></div>'}
+        ${emptyChair("Claude Code")}${emptyChair("Codex")}${emptyChair("Gemini CLI")}
+      </div></div>
+      <div class="rt-table"><div class="rt-tname">LLM 組長桌</div><div class="rt-seats">
+        ${leaderSeats.map(a=>seatHTML(a)).join("")||'<span class="small">暫無組長</span>'}
+      </div></div>
+      <div class="rt-table"><div class="rt-tname">API 成員桌</div><div class="rt-seats">
+        ${memberSeats.map(a=>seatHTML(a)).join("")||'<span class="small">暫無成員賬號（添加同平台第二個賬號後入座）</span>'}
+      </div></div>
+    </div>${card}`;
+  box.querySelectorAll(".seat[data-seat]").forEach(bindSeat);
+  $("#rtToggle").onclick=()=>{cfg.roundtable=false;saveCfg();renderTop();};
+  box.querySelectorAll("[data-rt]").forEach(b=>b.onclick=async()=>{
+    const a=accById(rtSelected);
+    if(b.dataset.rt==="close"){rtSelected="";renderRoundtable();}
+    else if(b.dataset.rt==="settings"){renderCards();$("#drawer").classList.add("on");}
+    else if(b.dataset.rt==="main"&&a){
+      await api("/api/settings",{mainAccountId:a.id});await loadState();renderCards();}
+    else if(b.dataset.rt==="leader"&&a){
+      await api("/api/account",{id:a.id,provider:a.provider,label:a.label,base:a.base,model:a.model,leader:true});
+      await loadState();renderCards();}
+  });
 }
 function targets(){
   if(cfg.mode==="chief"){const m=mainAccount();return m?[m]:[];}
@@ -673,6 +874,7 @@ function fillModelList(models){
 }
 async function runOne(acc,holder,history,opts={}){
   const ctl=new AbortController();controllers.push(ctl);
+  seatWork(acc.id,opts.work||"thinking",opts.workNote||"");
   let accText="",rsn="",err="";
   const paint=()=>{
     holder.innerHTML=bubbleHTML({role:"assistant",provider:acc.provider,
@@ -697,11 +899,14 @@ async function runOne(acc,holder,history,opts={}){
         const data=line.slice(5).trim();if(data==="[DONE]")continue;
         let j;try{j=JSON.parse(data);}catch{continue;}
         if(j.error)err=j.error;
-        if(j.t||j.r){accText+=j.t||"";rsn+=j.r||"";paint();}
+        if(j.t||j.r){accText+=j.t||"";rsn+=j.r||"";paint();
+          seatWork(acc.id,opts.stickyWork||"streaming","",accText.length);}
       }
     }
   }catch(e){err=e.message;}
   controllers=controllers.filter(c=>c!==ctl);
+  seatWork(acc.id,err?"failed":"done","",accText.length);
+  if(err)loadState().catch(()=>{}); // 刷新健康燈（429 冷卻/失敗）
   return{ok:!err,text:accText,reasoning:rsn,err};
 }
 /* ---------- 主號指揮：主號拆任務 -> 派工 -> 彙總 ---------- */
@@ -742,7 +947,9 @@ async function sendChief(conv,text,history){
   const main=mainAccount();
   const box=$("#messages");
   const card=document.createElement("div");card.className="dispatch";
+  taskState.seats={};taskState.links=new Set();setPhase("planning");renderRoundtable();
   card.innerHTML=`<h4>主號指揮 · ${esc(provName(main.provider))} · ${esc(main.label)}</h4>
+    <div class="rt-stepper" style="margin:0 0 8px">${stepperHTML()}</div>
     <div class="plan">主號正在理解任務並規劃派工…</div><div class="tools"></div><div class="workers"></div>`;
   box.appendChild(card);box.scrollTop=box.scrollHeight;
   const planEl=card.querySelector(".plan"),toolsEl=card.querySelector(".tools"),
@@ -760,6 +967,7 @@ async function sendChief(conv,text,history){
   };
   const finalHolder=document.createElement("div");finalHolder.className="msg assistant";
   const planFail=msg=>{
+    setPhase("failed");seatWork(main.id,"failed");
     planEl.textContent=msg;
     box.appendChild(finalHolder);
     finalHolder.innerHTML=bubbleHTML({role:"assistant",provider:main.provider,
@@ -771,7 +979,9 @@ async function sendChief(conv,text,history){
   if(!roster.workers.length){
     planEl.textContent="目前沒有其他就緒賬號可派工，主號直接回答。先登錄／填好其他賬號後，主號就能派工給他們。";
     box.appendChild(finalHolder);
-    const out=await runOne(main,finalHolder,history,{chief:true});
+    setPhase("synthesizing");
+    const out=await runOne(main,finalHolder,history,{chief:true,work:"synthesizing"});
+    setPhase(out.ok?"done":"failed");
     if(out.text)finishChief(out.text,null,out.reasoning);
     if(!out.ok)finalHolder.innerHTML=bubbleHTML({role:"assistant",provider:main.provider,
       accountLabel:main.label,leader:main.leader,model:main.model,chief:true,
@@ -805,7 +1015,7 @@ ${historyText?"最近對話：\n"+historyText+"\n\n":""}操作人任務：${text
   const askPlan=async prompt=>{
     planCalls++;
     let out=await runOne(main,planHolder,[{role:"user",content:prompt}],
-      {chief:true,temperature:0.2,system:"你只輸出符合要求的 JSON。"});
+      {chief:true,temperature:0.2,work:"planning",system:"你只輸出符合要求的 JSON。"});
     if(!out.ok)return{err:out.err};
     let plan=parseChiefPlan(out.text);
     if(!plan){ // 格式異常：只重試規劃一次，仍失敗就停
@@ -813,7 +1023,7 @@ ${historyText?"最近對話：\n"+historyText+"\n\n":""}操作人任務：${text
       planCalls++;
       out=await runOne(main,planHolder,[{role:"user",content:
         "你上次的輸出不是合法 JSON。只輸出符合要求的 JSON，不要任何其他文字。\n\n"+prompt}],
-        {chief:true,temperature:0.1,system:"你只輸出符合要求的 JSON。"});
+        {chief:true,temperature:0.1,work:"planning",system:"你只輸出符合要求的 JSON。"});
       plan=out.ok?parseChiefPlan(out.text):null;
       if(!plan)return{formatErr:true};
     }
@@ -869,9 +1079,11 @@ ${historyText?"最近對話：\n"+historyText+"\n\n":""}操作人任務：${text
       planFail("主號工具迴圈已達上限（3 輪）仍要求調工具，已停下，未派工。簡化任務或關閉主號工具再試。");
       return;
     }
+    setPhase("tooling");seatWork(main.id,"tooling",calls.map(c=>String(c?.tool||"")).join("、"));
     planEl.textContent=`主號先用只讀工具查證（第 ${round+1} 輪，${calls.length} 個）…`;
     const outs=[];
     for(const c of calls)outs.push(await runTool(c));
+    setPhase("planning");
     toolResultsText+="\n\n工具結果（第 "+(round+1)+" 輪，只讀查證）：\n"+
       outs.map(o=>`【${o.tool}】${o.ok?o.text:"失敗："+o.error}`).join("\n\n")+
       "\n\n根據以上結果繼續規劃：還需要工具就再給 toolCalls，否則給 directAnswer 或 assignments。";
@@ -886,6 +1098,7 @@ ${historyText?"最近對話：\n"+historyText+"\n\n":""}操作人任務：${text
     finalHolder.innerHTML=bubbleHTML({role:"assistant",provider:main.provider,
       accountLabel:main.label,leader:main.leader,model:main.model,chief:true,
       content:plan.directAnswer});
+    seatWork(main.id,"done");setPhase("done");
     finishChief(plan.directAnswer,dispatchOf([]));
     return;
   }
@@ -929,7 +1142,10 @@ ${historyText?"最近對話：\n"+historyText+"\n\n":""}操作人任務：${text
     if(!go){planFail("已取消派工，未調用成員賬號。");return;}
   }
 
-  const executeJobs=async jobList=>{
+  const executeJobs=async (jobList,isRevise)=>{
+    setPhase("dispatching");
+    jobList.forEach(j=>{linkSeat(j.acc.id,true);
+      seatWork(j.acc.id,isRevise?"revise":"dispatching",isRevise?"↩ 返工":"← 主號派工");});
     const holders=jobList.map(j=>{
       const d=document.createElement("div");d.className="assign";
       d.innerHTML=`<div class="who">${esc(provName(j.acc.provider))} · ${esc(j.acc.label)}${j.acc.leader?" ★":""} 執行中…</div><div class="body"></div>`;
@@ -941,10 +1157,12 @@ ${historyText?"最近對話：\n"+historyText+"\n\n":""}操作人任務：${text
       const holder=document.createElement("div");
       const out=await runOne(j.acc,holder,[
         {role:"user",content:`你是團隊執行成員，主號派給你一個子任務。只完成這個子任務，給出可直接彙總的結果；不確定就明說，不要編造。\n\n操作人原任務：${text}\n\n你的子任務：${j.task}`}],
-        {temperature:Math.min(temperature,0.7)});
+        {temperature:Math.min(temperature,0.7),
+         ...(isRevise?{work:"revise",stickyWork:"revise"}:{})});
       holders[i].innerHTML=out.text?md(out.text):`<span class="err">⚠ ${esc(friendlyErr(out.err))}</span>`;
       holders[i].parentElement.querySelector(".who").textContent=
         `${provName(j.acc.provider)} · ${j.acc.label}${j.acc.leader?" ★":""} ${out.ok?"已完成":"失敗"}`;
+      linkSeat(j.acc.id,false);
       return{...j,out};
     }));
   };
@@ -953,6 +1171,7 @@ ${historyText?"最近對話：\n"+historyText+"\n\n":""}操作人任務：${text
 
   // 3) 主號驗收：不合格派一輪返工（最多 1 輪），驗收失敗不阻塞彙總
   if(reviewOn){
+    setPhase("reviewing");seatWork(main.id,"reviewing");
     planEl.textContent+=`\n成員已回報，主號驗收中…`;
     const reportBrief=results.map((r,i)=>
       `【成員 ${i+1}：${provName(r.acc.provider)}·${r.acc.label}】\n子任務：${r.task}\n結果：${r.out.text?r.out.text.slice(0,4000):"失敗："+friendlyErr(r.out.err)}`
@@ -969,7 +1188,7 @@ ${reportBrief}
 只輸出 JSON：{"verdict":"ok|revise","issues":"問題摘要，沒有就空字串","revisions":[{"target":"leaders|group:平台id|account:賬號id","task":"返工子任務","reason":"為什麼返工"}]}`;
     const holder=document.createElement("div");
     const out=await runOne(main,holder,[{role:"user",content:reviewPrompt}],
-      {chief:true,temperature:0.2,system:"你只輸出符合要求的 JSON。"});
+      {chief:true,temperature:0.2,work:"reviewing",system:"你只輸出符合要求的 JSON。"});
     const review=out.ok?parseChiefPlan(out.text):null;
     if(!review||!["ok","revise"].includes(review.verdict)){
       reviewInfo={verdict:"未完成",issues:"驗收調用失敗或格式異常，直接彙總",revised:false};
@@ -980,7 +1199,7 @@ ${reportBrief}
         revised=true;
         reviewInfo={verdict:"revise",issues:String(review.issues||"").slice(0,2000),revised:true};
         planEl.textContent+=`\n主號驗收不合格：${reviewInfo.issues||"需返工"}，派 ${rev.jobs.length} 個賬號返工一輪…`;
-        const revResults=await executeJobs(rev.jobs.map(j=>({...j,task:"[返工] "+j.task})));
+        const revResults=await executeJobs(rev.jobs.map(j=>({...j,task:"[返工] "+j.task})),true);
         results=results.concat(revResults);
       }else{
         reviewInfo={verdict:"revise",issues:String(review.issues||"").slice(0,2000),revised:false};
@@ -1007,7 +1226,9 @@ ${reportBrief}
 ${toolRecords.length?"\n主號工具查證："+toolRecords.map(t=>`${t.tool} ${t.args}（${t.ok?"成功":"失敗"}）`).join("；")+"\n":""}
 成員回報：
 ${report}`;
-  const synth=await runOne(main,finalHolder,[{role:"user",content:synthPrompt}],{chief:true});
+  setPhase("synthesizing");
+  const synth=await runOne(main,finalHolder,[{role:"user",content:synthPrompt}],{chief:true,work:"synthesizing"});
+  setPhase(synth.text?"done":"failed");
   const dispatch=dispatchOf(results.map(r=>({
     worker:provName(r.acc.provider)+" · "+r.acc.label,task:r.task,
     content:(r.out.text||"").slice(0,12000),error:r.out.ok?"":friendlyErr(r.out.err)})));

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -9,11 +10,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
-	"os"
-	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -269,7 +269,6 @@ func TestMainAccountAndNativeHelpers(t *testing.T) {
 	}
 }
 
-
 func TestSessionTokenAndBaseKeySafety(t *testing.T) {
 	app := testApp(t)
 	// 無 token 的本機 API 呼叫被拒（擋本機其他程序借 Key）
@@ -392,5 +391,73 @@ func TestToolEndpointSafety(t *testing.T) {
 	if got := htmlToText("<html><head><style>x{}</style></head><body>" +
 		"<script>evil()</script><h1>標題</h1><p>正文 &amp; 結尾</p></body></html>"); got != "標題\n正文 & 結尾" {
 		t.Fatalf("htmlToText=%q", got)
+	}
+}
+
+func TestAccountHealth(t *testing.T) {
+	mode := "ok"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode {
+		case "429":
+			w.Header().Set("Retry-After", "120")
+			w.WriteHeader(429)
+			fmt.Fprint(w, `{"error":"rate limited for key SECRET-KEY"}`)
+		case "500":
+			w.WriteHeader(500)
+			fmt.Fprint(w, "boom SECRET-KEY")
+		default:
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\ndata: [DONE]\n\n")
+		}
+	}))
+	defer upstream.Close()
+	app := testApp(t)
+	post(t, app, "/api/account", fmt.Sprintf(
+		`{"id":"custom-1","provider":"custom","label":"本機","base":%q,"model":"m1","key":"SECRET-KEY"}`,
+		upstream.URL+"/v1"))
+	chat := func() {
+		post(t, app, "/api/chat",
+			`{"accountId":"custom-1","model":"m1","messages":[{"role":"user","content":"hi"}],"temperature":0.7}`)
+	}
+	health := func() Health {
+		acc, _ := app.account("custom-1")
+		return acc.Health
+	}
+	// 429：設冷卻（Retry-After 120s），錯誤摘要不含 Key
+	mode = "429"
+	before := time.Now().Unix()
+	chat()
+	h := health()
+	if h.CooldownUntil < before+100 || h.LastErrorAt == 0 ||
+		strings.Contains(h.LastError, "SECRET-KEY") {
+		t.Fatalf("429 health wrong: %+v", h)
+	}
+	// 成功：清錯誤與冷卻，記 lastOk
+	mode = "ok"
+	chat()
+	h = health()
+	if h.LastOkAt == 0 || h.LastError != "" || h.CooldownUntil != 0 {
+		t.Fatalf("success should clear error/cooldown: %+v", h)
+	}
+	// 500：記錯誤不設冷卻
+	mode = "500"
+	chat()
+	h = health()
+	if h.LastError == "" || h.CooldownUntil != 0 || strings.Contains(h.LastError, "SECRET-KEY") {
+		t.Fatalf("500 health wrong: %+v", h)
+	}
+	// state 暴露 health 且不洩 Key；持久化到 data.json
+	req := httptest.NewRequest("GET", "/api/state", nil)
+	req.Host = "127.0.0.1:17890"
+	req.Header.Set("X-AIChat-Token", "test-token")
+	rec := httptest.NewRecorder()
+	app.routes().ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), `"health"`) ||
+		strings.Contains(rec.Body.String(), "SECRET-KEY") {
+		t.Fatalf("state health/leak wrong: %s", rec.Body)
+	}
+	b, _ := os.ReadFile(app.dataFile)
+	if !strings.Contains(string(b), `"last_error"`) {
+		t.Fatal("health not persisted")
 	}
 }
