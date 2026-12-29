@@ -29,6 +29,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -1433,6 +1434,387 @@ func (a *App) handleExport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"path": path})
 }
 
+
+/* ---------------- 主號只讀工具（Agent 化） ----------------
+   只讀、無寫入：fetch_url（僅 https 公網）、list_files / read_file（限工作目錄）。
+   文件工具的 root 由操作人在設定填寫，前端覆寫主號給的 root，防止主號自選目錄。 */
+
+var toolLookupIP = func(ctx context.Context, host string) ([]net.IP, error) {
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	ips := make([]net.IP, 0, len(addrs))
+	for _, a := range addrs {
+		ips = append(ips, a.IP)
+	}
+	return ips, nil
+}
+
+func isPublicIP(ip net.IP) bool {
+	if ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		// 0.0.0.0/8、100.64.0.0/10（CGNAT）、192.0.0.0/24、198.18.0.0/15、240.0.0.0/4 非公網
+		switch {
+		case v4[0] == 0, v4[0] >= 240:
+			return false
+		case v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127:
+			return false
+		case v4[0] == 192 && v4[1] == 0 && v4[2] == 0:
+			return false
+		case v4[0] == 198 && (v4[1] == 18 || v4[1] == 19):
+			return false
+		}
+	}
+	return true
+}
+
+func isPrivateHostname(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") ||
+		strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal") ||
+		strings.HasSuffix(h, ".intranet") || strings.HasSuffix(h, ".home") ||
+		!strings.Contains(h, ".") {
+		return true
+	}
+	return false
+}
+
+// validateFetchURL 只允許 https 公網地址；主機名解析結果必須全部是公網 IP。
+func validateFetchURL(ctx context.Context, raw string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return nil, errors.New("只允許 https 公網地址")
+	}
+	if u.User != nil {
+		return nil, errors.New("地址不可帶賬號密碼")
+	}
+	host := u.Hostname()
+	if ip := net.ParseIP(host); ip != nil {
+		if !isPublicIP(ip) {
+			return nil, errors.New("拒絕訪問本機／私網地址")
+		}
+		return u, nil
+	}
+	if isPrivateHostname(host) {
+		return nil, errors.New("拒絕訪問本機／私網主機名")
+	}
+	ips, err := toolLookupIP(ctx, host)
+	if err != nil || len(ips) == 0 {
+		return nil, errors.New("主機名解析失敗")
+	}
+	for _, ip := range ips {
+		if !isPublicIP(ip) {
+			return nil, errors.New("主機名解析到本機／私網地址，已拒絕")
+		}
+	}
+	return u, nil
+}
+
+// toolDialContext 解析後只連公網 IP（防 DNS rebinding 把連接導向私網）。
+func toolDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	var ips []net.IP
+	if ip := net.ParseIP(host); ip != nil {
+		ips = []net.IP{ip}
+	} else {
+		if isPrivateHostname(host) {
+			return nil, errors.New("拒絕訪問本機／私網主機名")
+		}
+		ips, err = toolLookupIP(ctx, host)
+		if err != nil || len(ips) == 0 {
+			return nil, errors.New("主機名解析失敗")
+		}
+	}
+	d := &net.Dialer{Timeout: 10 * time.Second}
+	var lastErr error
+	for _, ip := range ips {
+		if !isPublicIP(ip) {
+			return nil, errors.New("主機名解析到本機／私網地址，已拒絕")
+		}
+		conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = errors.New("連接失敗")
+	}
+	return nil, lastErr
+}
+
+var (
+	reScriptStyle = regexp.MustCompile(`(?is)<(script|style|noscript)[^>]*>.*?</(script|style|noscript)>`)
+	reTag         = regexp.MustCompile(`(?s)<[^>]+>`)
+	reBlankLines  = regexp.MustCompile(`\n{3,}`)
+)
+
+func htmlToText(s string) string {
+	s = reScriptStyle.ReplaceAllString(s, " ")
+	s = regexp.MustCompile(`(?i)<(br|/p|/div|/li|/h[1-6]|/tr)[^>]*>`).ReplaceAllString(s, "\n")
+	s = reTag.ReplaceAllString(s, " ")
+	s = html.UnescapeString(s)
+	lines := strings.Split(s, "\n")
+	for i, ln := range lines {
+		lines[i] = strings.Join(strings.Fields(ln), " ")
+	}
+	return strings.TrimSpace(reBlankLines.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
+}
+
+func sensitiveName(name string) bool {
+	n := strings.ToLower(name)
+	switch n {
+	case "data.json", "instance.lock", ".env", ".ssh", ".aws", ".gnupg", ".netrc":
+		return true
+	}
+	if strings.HasPrefix(n, ".env.") || strings.HasPrefix(n, "credentials") ||
+		strings.HasPrefix(n, "id_rsa") || strings.HasPrefix(n, "id_ed25519") ||
+		strings.Contains(n, "secret") {
+		return true
+	}
+	for _, suf := range []string{".key", ".pem", ".p12", ".pfx", ".keystore"} {
+		if strings.HasSuffix(n, suf) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveInRoot 把 path 解析到 root 內（拒 ../ 與 symlink 逃逸、敏感檔名）。
+func resolveInRoot(root, path string) (string, string, error) {
+	if strings.TrimSpace(root) == "" {
+		return "", "", errors.New("未設定工作目錄，文件工具禁用")
+	}
+	if !filepath.IsAbs(root) {
+		return "", "", errors.New("工作目錄必須是絕對路徑")
+	}
+	rootAbs, err := filepath.EvalSymlinks(filepath.Clean(root))
+	if err != nil {
+		return "", "", errors.New("工作目錄不存在或不可讀")
+	}
+	if st, err := os.Stat(rootAbs); err != nil || !st.IsDir() {
+		return "", "", errors.New("工作目錄不是目錄")
+	}
+	p := strings.TrimSpace(path)
+	if p == "" {
+		p = "."
+	}
+	target := p
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(rootAbs, p)
+	}
+	target = filepath.Clean(target)
+	resolved, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return "", "", errors.New("路徑不存在或不可讀")
+	}
+	rel, err := filepath.Rel(rootAbs, resolved)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", "", errors.New("路徑不在工作目錄內，已拒絕")
+	}
+	if rel != "." {
+		for _, part := range strings.Split(rel, string(filepath.Separator)) {
+			if sensitiveName(part) {
+				return "", "", errors.New("敏感檔案已拒絕讀取")
+			}
+		}
+	}
+	return resolved, rel, nil
+}
+
+type toolReq struct {
+	Tool string `json:"tool"`
+	Args struct {
+		URL  string `json:"url"`
+		Root string `json:"root"`
+		Path string `json:"path"`
+	} `json:"args"`
+	// 兼容平鋪欄位
+	URL  string `json:"url"`
+	Root string `json:"root"`
+	Path string `json:"path"`
+}
+
+func (a *App) handleTool(w http.ResponseWriter, r *http.Request) {
+	var req toolReq
+	if err := decodeBody(r, &req); err != nil {
+		writeErr(w, 400, "請求格式錯誤")
+		return
+	}
+	if req.Args.URL == "" {
+		req.Args.URL = req.URL
+	}
+	if req.Args.Root == "" {
+		req.Args.Root = req.Root
+	}
+	if req.Args.Path == "" {
+		req.Args.Path = req.Path
+	}
+	switch req.Tool {
+	case "fetch_url":
+		a.toolFetchURL(w, r, req.Args.URL)
+	case "list_files":
+		a.toolListFiles(w, req.Args.Root, req.Args.Path)
+	case "read_file":
+		a.toolReadFile(w, req.Args.Root, req.Args.Path)
+	default:
+		writeErr(w, 400, "未知工具（只允許 fetch_url／list_files／read_file）")
+	}
+}
+
+func (a *App) toolFetchURL(w http.ResponseWriter, r *http.Request, raw string) {
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	u, err := validateFetchURL(ctx, raw)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	client := &http.Client{
+		Timeout: 15 * time.Second,
+		Transport: &http.Transport{
+			DialContext:         toolDialContext,
+			TLSHandshakeTimeout: 10 * time.Second,
+			ForceAttemptHTTP2:   true,
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("重定向次數過多")
+			}
+			if _, err := validateFetchURL(req.Context(), req.URL.String()); err != nil {
+				return err
+			}
+			return nil
+		},
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		writeErr(w, 400, "地址格式錯誤")
+		return
+	}
+	httpReq.Header.Set("User-Agent", "ai-chat-desktop/0.1 (local read-only tool)")
+	httpReq.Header.Set("Accept", "text/html,text/plain,application/json;q=0.9,*/*;q=0.5")
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		writeErr(w, 502, "抓取失敗："+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 200<<10+1))
+	truncated := len(body) > 200<<10
+	if truncated {
+		body = body[:200<<10]
+	}
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	text := ""
+	switch {
+	case strings.Contains(ct, "html"):
+		text = htmlToText(string(body))
+	case strings.HasPrefix(ct, "text/") || strings.Contains(ct, "json") || ct == "":
+		text = string(body)
+	default:
+		writeErr(w, 400, "該地址不是文字內容（"+ct+"），已略過")
+		return
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		writeErr(w, 502, fmt.Sprintf("抓取失敗：HTTP %d", resp.StatusCode))
+		return
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok": true, "tool": "fetch_url", "url": resp.Request.URL.String(),
+		"status": resp.StatusCode, "text": text, "chars": len([]rune(text)),
+		"truncated": truncated,
+	})
+}
+
+func (a *App) toolListFiles(w http.ResponseWriter, root, path string) {
+	resolved, rel, err := resolveInRoot(root, path)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	entries, err := os.ReadDir(resolved)
+	if err != nil {
+		writeErr(w, 400, "目錄不可讀")
+		return
+	}
+	type ent struct {
+		Name string `json:"name"`
+		Dir  bool   `json:"dir"`
+		Size int64  `json:"size,omitempty"`
+	}
+	out := []ent{}
+	for _, e := range entries {
+		if sensitiveName(e.Name()) {
+			continue // 敏感檔名不列出
+		}
+		item := ent{Name: e.Name(), Dir: e.IsDir()}
+		if !e.IsDir() {
+			if info, err := e.Info(); err == nil {
+				item.Size = info.Size()
+			}
+		}
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Dir != out[j].Dir {
+			return out[i].Dir
+		}
+		return out[i].Name < out[j].Name
+	})
+	truncated := len(out) > 200
+	if truncated {
+		out = out[:200]
+	}
+	writeJSON(w, 200, map[string]any{
+		"ok": true, "tool": "list_files", "path": rel,
+		"entries": out, "count": len(out), "truncated": truncated,
+	})
+}
+
+func (a *App) toolReadFile(w http.ResponseWriter, root, path string) {
+	resolved, rel, err := resolveInRoot(root, path)
+	if err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	st, err := os.Stat(resolved)
+	if err != nil || !st.Mode().IsRegular() {
+		writeErr(w, 400, "不是可讀的普通檔案")
+		return
+	}
+	f, err := os.Open(resolved)
+	if err != nil {
+		writeErr(w, 400, "檔案不可讀")
+		return
+	}
+	defer f.Close()
+	body, _ := io.ReadAll(io.LimitReader(f, 100<<10+1))
+	truncated := len(body) > 100<<10
+	if truncated {
+		body = body[:100<<10]
+	}
+	for _, b := range body {
+		if b == 0 {
+			writeErr(w, 400, "二進制檔案已略過")
+			return
+		}
+	}
+	text := string(body)
+	writeJSON(w, 200, map[string]any{
+		"ok": true, "tool": "read_file", "path": rel,
+		"text": text, "chars": len([]rune(text)), "truncated": truncated,
+	})
+}
+
+
 func (a *App) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", a.guard(func(w http.ResponseWriter, r *http.Request) {
@@ -1457,6 +1839,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/chatgpt/open-login", a.guard(a.handleChatGPTOpenLogin))
 	mux.HandleFunc("/api/open-url", a.guard(a.handleOpenURL))
 	mux.HandleFunc("/api/export", a.guard(a.handleExport))
+	mux.HandleFunc("/api/tool", a.guard(a.handleTool))
 	mux.HandleFunc("/auth/chatgpt/start", a.guard(a.handleChatGPTStart))
 	mux.HandleFunc("/auth/callback", a.guard(a.handleChatGPTCallback))
 	return mux

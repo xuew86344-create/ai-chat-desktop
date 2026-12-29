@@ -294,6 +294,14 @@
       <label class="check" style="margin-top:10px"><input type="checkbox" id="chiefConfirm">
         <span>派工前先確認計劃<br>
         <span class="small">主號規劃完先給你看派工名單與預估調用數，點執行才派工。</span></span></label>
+      <label class="check" style="margin-top:10px"><input type="checkbox" id="chiefTools">
+        <span>主號工具（只讀）<br>
+        <span class="small">主號規劃時可先抓 https 公網頁面、讀工作目錄檔案再派工；不能寫入或執行命令。</span></span></label>
+      <label>主號工作目錄（文件工具範圍，留空=禁用文件工具）</label>
+      <input id="workDir" placeholder="例如 C:\Users\你\Documents\project 或 /Users/你/project">
+      <label class="check" style="margin-top:10px"><input type="checkbox" id="chiefReview">
+        <span>主號驗收返工<br>
+        <span class="small">成員回報後主號先驗收，不合格派一輪返工（最多 1 輪）再彙總。</span></span></label>
     </div>
     <label>系統提示（所有對話共用，可留空）</label>
     <textarea id="systemPrompt" rows="2" placeholder="例如：用繁體中文回答，先給結論。"></textarea>
@@ -357,12 +365,15 @@ function friendlyErr(m){
   return m;
 }
 let accounts=[],system="",temperature=0.7,mainAccountId="",nativeMode=false;
-let cfg=load("aichat.desktop.cfg",{provider:"chatgpt",accountId:"",mode:"chief",compare:[],autoFallback:true,maxWorkers:6,chiefConfirm:false});
+let cfg=load("aichat.desktop.cfg",{provider:"chatgpt",accountId:"",mode:"chief",compare:[],autoFallback:true,maxWorkers:6,chiefConfirm:false,chiefTools:true,chiefReview:true,workDir:""});
 const sessionToken=(()=>{const t=new URLSearchParams(location.search).get("t");
   if(t){sessionStorage.setItem("aichat.token",t);history.replaceState(null,"",location.pathname);}
   return sessionStorage.getItem("aichat.token")||"";})();
 const authHeaders=()=>({"X-AIChat":"1","X-AIChat-Token":sessionToken});
 if(!cfg.maxWorkers)cfg.maxWorkers=6;
+if(cfg.chiefTools===undefined)cfg.chiefTools=true;
+if(cfg.chiefReview===undefined)cfg.chiefReview=true;
+if(cfg.workDir===undefined)cfg.workDir="";
 let convs=load("aichat.desktop.conv",[]);
 let activeId=convs[0]?.id||null;
 let controllers=[];
@@ -420,6 +431,8 @@ function renderTop(){
   $("#modelInput").value=cur?.model||"";
   $("#modeSel").value=cfg.mode;
   $("#autoFallback").checked=!!cfg.autoFallback;$("#chiefConfirm").checked=!!cfg.chiefConfirm;
+  $("#chiefTools").checked=cfg.chiefTools!==false;$("#chiefReview").checked=cfg.chiefReview!==false;
+  if(document.activeElement!==$("#workDir"))$("#workDir").value=cfg.workDir||"";
   renderCompareBar();renderModeHint();renderMainCard();renderMainSelect();
 }
 const mainAccount=()=>accById(mainAccountId);
@@ -504,9 +517,13 @@ function bubbleHTML(m){
     `${m.chief?"主號 · ":""}${esc(provName(m.provider))} · ${esc(m.accountLabel||"")}${m.leader?" ★":""}${m.model?" · "+esc(m.model):""}`;
   const rs=m.reasoning?`<div class="reasoning">${esc(m.reasoning)}</div>`:"";
   let dispatch="";
-  if(m.chiefDispatch?.assignments?.length){
-    dispatch=`<details><summary>派工記錄（${m.chiefDispatch.assignments.length} 項）</summary>`+
-      m.chiefDispatch.assignments.map(a=>`<div class="assign"><div class="who">${esc(a.worker)} ← ${esc(a.task)}</div>${md(a.content||a.error||"")}</div>`).join("")+
+  const cd=m.chiefDispatch;
+  if(cd&&(cd.assignments?.length||cd.tools?.length||cd.review)){
+    const tools=(cd.tools||[]).map(t=>`<div class="assign"><div class="who">工具 ${esc(t.tool)} ${esc(t.args||"")} · ${t.ok?"成功":"失敗"}${t.chars?" · "+t.chars+" 字":""}${t.error?" · "+esc(t.error):""}</div></div>`).join("");
+    const review=cd.review?`<div class="assign"><div class="who">主號驗收：${esc(cd.review.verdict||"")}${cd.review.revised?"（已返工一輪）":""}${cd.review.issues?" · "+esc(cd.review.issues):""}</div></div>`:"";
+    dispatch=`<details><summary>派工記錄（${(cd.assignments||[]).length} 項${cd.tools?.length?"，工具 "+cd.tools.length+" 次":""}${cd.review?"，含驗收":""}）</summary>`+
+      tools+review+
+      (cd.assignments||[]).map(a=>`<div class="assign"><div class="who">${esc(a.worker)} ← ${esc(a.task)}</div>${md(a.content||a.error||"")}</div>`).join("")+
       `</details>`;
   }
   return `<div class="bubble"><div class="who">${who}</div>${rs}${md(m.content||"")}${dispatch}</div>`;
@@ -726,10 +743,15 @@ async function sendChief(conv,text,history){
   const box=$("#messages");
   const card=document.createElement("div");card.className="dispatch";
   card.innerHTML=`<h4>主號指揮 · ${esc(provName(main.provider))} · ${esc(main.label)}</h4>
-    <div class="plan">主號正在理解任務並規劃派工…</div><div class="workers"></div>`;
+    <div class="plan">主號正在理解任務並規劃派工…</div><div class="tools"></div><div class="workers"></div>`;
   box.appendChild(card);box.scrollTop=box.scrollHeight;
-  const planEl=card.querySelector(".plan"),workersEl=card.querySelector(".workers");
+  const planEl=card.querySelector(".plan"),toolsEl=card.querySelector(".tools"),
+        workersEl=card.querySelector(".workers");
   const roster=chiefRoster(main);
+  const toolRecords=[];let reviewInfo=null,planCalls=0;
+  const dispatchOf=assignments=>({assignments,
+    ...(toolRecords.length?{tools:toolRecords}:{}),
+    ...(reviewInfo?{review:reviewInfo}:{})});
   const finishChief=(content,dispatch,reasoning)=>{
     conv.messages.push({role:"assistant",provider:main.provider,accountLabel:main.label,
       leader:main.leader,model:main.model,content,chief:true,
@@ -737,6 +759,13 @@ async function sendChief(conv,text,history){
       ...(dispatch?{chiefDispatch:dispatch}:{})});
   };
   const finalHolder=document.createElement("div");finalHolder.className="msg assistant";
+  const planFail=msg=>{
+    planEl.textContent=msg;
+    box.appendChild(finalHolder);
+    finalHolder.innerHTML=bubbleHTML({role:"assistant",provider:main.provider,
+      accountLabel:main.label,leader:main.leader,model:main.model,chief:true,content:msg});
+    finishChief(msg,dispatchOf([]));
+  };
 
   // 沒有可派工的成員：主號直接回答
   if(!roster.workers.length){
@@ -750,80 +779,144 @@ async function sendChief(conv,text,history){
     return;
   }
 
-  // 1) 主號規劃
+  // 1) 主號規劃（可選只讀工具迴圈，最多 3 輪）
+  const toolsOn=cfg.chiefTools!==false;
+  const fileToolsOn=toolsOn&&!!(cfg.workDir||"").trim();
   const historyText=history.slice(0,-1).slice(-8)
     .map(m=>(m.role==="user"?"操作人":"助手")+"："+m.content.slice(0,600)).join("\n");
+  const toolGuide=toolsOn?`
+你有只讀工具（不能寫入、不能執行命令），需要先查證再規劃時用 toolCalls，每輪最多 3 個、最多 3 輪：
+- {"tool":"fetch_url","args":{"url":"https://公網地址"},"reason":"為什麼查"}：抓 https 公網頁面文字。
+${fileToolsOn?`- {"tool":"list_files","args":{"path":"相對路徑或 ."},"reason":"..."}：列工作目錄檔案。
+- {"tool":"read_file","args":{"path":"相對路徑"},"reason":"..."}：讀工作目錄內文字檔。`:"（文件工具未啟用：操作人未設定工作目錄，不要調 list_files/read_file。）"}
+要用工具時：toolCalls 給出調用，assignments 給空陣列、directAnswer 給空字串；工具結果會餵回給你再規劃。不需要工具就 toolCalls 給空陣列。`:"";
   const planPrompt=`你是主號（領導角色）。操作人只跟你溝通，你負責理解任務、拆解、派工給團隊成員，最後彙總。
 團隊名單（只能派給以下 target）：
 ${roster.text}
-
+${toolGuide}
 規則：
 - 簡單問題不需要派工：assignments 給空陣列，directAnswer 直接回答操作人。
 - 需要多角度、查證、對比、創作或分工時才派工；每個子任務要自包含（成員看不到完整對話），寫清目標、範圍和輸出格式。
 - 優先派給組長組或合適的平台組；不要為了派工而派工。assignments 最多 6 項。
-- 只輸出 JSON，不要任何其他文字：{"summary":"你對任務的理解","directAnswer":"","assignments":[{"target":"leaders|group:平台id|account:賬號id","task":"子任務","reason":"為什麼派給他"}]}
+- 只輸出 JSON，不要任何其他文字：{"summary":"你對任務的理解","directAnswer":"","toolCalls":[],"assignments":[{"target":"leaders|group:平台id|account:賬號id","task":"子任務","reason":"為什麼派給他"}]}
 
 ${historyText?"最近對話：\n"+historyText+"\n\n":""}操作人任務：${text}`;
   const planHolder=document.createElement("div");
-  const planFail=msg=>{
-    planEl.textContent=msg;
-    box.appendChild(finalHolder);
-    finalHolder.innerHTML=bubbleHTML({role:"assistant",provider:main.provider,
-      accountLabel:main.label,leader:main.leader,model:main.model,chief:true,content:msg});
-    finishChief(msg,{assignments:[]});
+  const askPlan=async prompt=>{
+    planCalls++;
+    let out=await runOne(main,planHolder,[{role:"user",content:prompt}],
+      {chief:true,temperature:0.2,system:"你只輸出符合要求的 JSON。"});
+    if(!out.ok)return{err:out.err};
+    let plan=parseChiefPlan(out.text);
+    if(!plan){ // 格式異常：只重試規劃一次，仍失敗就停
+      planEl.textContent="主號規劃格式異常，正在重新規劃…";
+      planCalls++;
+      out=await runOne(main,planHolder,[{role:"user",content:
+        "你上次的輸出不是合法 JSON。只輸出符合要求的 JSON，不要任何其他文字。\n\n"+prompt}],
+        {chief:true,temperature:0.1,system:"你只輸出符合要求的 JSON。"});
+      plan=out.ok?parseChiefPlan(out.text):null;
+      if(!plan)return{formatErr:true};
+    }
+    plan.toolCalls=Array.isArray(plan.toolCalls)?plan.toolCalls:[];
+    return{plan};
   };
-  let planOut=await runOne(main,planHolder,[{role:"user",content:planPrompt}],
-    {chief:true,temperature:0.2,system:"你只輸出符合要求的 JSON。"});
-  if(!planOut.ok){ // 規劃調用本身失敗：停下報告，不兜底群發燒額度
-    planFail("主號規劃失敗，未派工："+friendlyErr(planOut.err)+"\n修好主號賬號後再發一次即可。");
-    return;
-  }
-  let plan=parseChiefPlan(planOut.text);
-  if(!plan){ // 格式異常：只重試規劃一次，仍失敗就停
-    planEl.textContent="主號規劃格式異常，正在重新規劃…";
-    planOut=await runOne(main,planHolder,[{role:"user",content:
-      "你上次的輸出不是合法 JSON。只輸出符合要求的 JSON，不要任何其他文字。\n\n"+planPrompt}],
-      {chief:true,temperature:0.1,system:"你只輸出符合要求的 JSON。"});
-    plan=planOut.ok?parseChiefPlan(planOut.text):null;
-    if(!plan){
+  const runTool=async call=>{
+    const tool=String(call?.tool||""),args=(call&&typeof call.args==="object"&&call.args)||{};
+    const summary=tool==="fetch_url"?String(args.url||"").slice(0,200):String(args.path||".").slice(0,200);
+    const line=document.createElement("div");line.className="assign";
+    line.innerHTML=`<div class="who">工具 ${esc(tool)} ${esc(summary)} 執行中…</div>`;
+    toolsEl.appendChild(line);box.scrollTop=box.scrollHeight;
+    const done=(ok,chars,error,resultText)=>{
+      toolRecords.push({tool,args:summary,ok,chars:chars||0,error:error||""});
+      line.querySelector(".who").textContent=
+        `工具 ${tool} ${summary} · ${ok?"成功":"失敗"}${chars?" · "+chars+" 字":""}${error?" · "+error:""}`;
+      return{tool,ok,text:resultText||"",error:error||""};
+    };
+    if(!["fetch_url","list_files","read_file"].includes(tool))
+      return done(false,0,"未知工具，已略過","");
+    if(tool!=="fetch_url"&&!fileToolsOn)
+      return done(false,0,"文件工具未啟用（未設定工作目錄）","");
+    try{
+      // root 一律用操作人設定值，不接受主號自選目錄
+      const payload=tool==="fetch_url"
+        ?{tool,args:{url:String(args.url||"")}}
+        :{tool,args:{root:cfg.workDir,path:String(args.path||".")}};
+      const j=await api("/api/tool",payload);
+      const resultText=tool==="list_files"
+        ?(j.entries||[]).map(e=>(e.dir?"[目錄] ":"")+e.name+(e.size?" ("+e.size+" B)":"")).join("\n")
+        :String(j.text||"");
+      return done(true,resultText.length,"",resultText.slice(0,6000));
+    }catch(e){
+      return done(false,0,friendlyErr(e.message),"");
+    }
+  };
+
+  let plan=null,toolResultsText="";
+  for(let round=0;round<=3;round++){
+    const r=await askPlan(planPrompt+toolResultsText);
+    if(r.err){ // 規劃調用本身失敗：停下報告，不兜底群發燒額度
+      planFail("主號規劃失敗，未派工："+friendlyErr(r.err)+"\n修好主號賬號後再發一次即可。");
+      return;
+    }
+    if(r.formatErr){
       planFail("主號規劃格式異常（重試一次仍失敗），未派工。換個主號模型或簡化任務再試。");
       return;
     }
+    plan=r.plan;
+    const calls=toolsOn?plan.toolCalls.slice(0,3):[];
+    if(!calls.length)break;
+    if(round===3){
+      planFail("主號工具迴圈已達上限（3 輪）仍要求調工具，已停下，未派工。簡化任務或關閉主號工具再試。");
+      return;
+    }
+    planEl.textContent=`主號先用只讀工具查證（第 ${round+1} 輪，${calls.length} 個）…`;
+    const outs=[];
+    for(const c of calls)outs.push(await runTool(c));
+    toolResultsText+="\n\n工具結果（第 "+(round+1)+" 輪，只讀查證）：\n"+
+      outs.map(o=>`【${o.tool}】${o.ok?o.text:"失敗："+o.error}`).join("\n\n")+
+      "\n\n根據以上結果繼續規劃：還需要工具就再給 toolCalls，否則給 directAnswer 或 assignments。";
   }
   if(!plan.directAnswer&&!plan.assignments.length){
     planFail("主號沒有給出回答也沒有派工計劃，未派工。請換個說法再發一次。");
     return;
   }
-  let planNote="";
   if(plan.directAnswer&&!plan.assignments.length){
     planEl.textContent="主號判斷：此任務不需要派工，直接回答。"+(plan.summary?" "+plan.summary:"");
     box.appendChild(finalHolder);
     finalHolder.innerHTML=bubbleHTML({role:"assistant",provider:main.provider,
       accountLabel:main.label,leader:main.leader,model:main.model,chief:true,
       content:plan.directAnswer});
-    finishChief(plan.directAnswer,{assignments:[]});
+    finishChief(plan.directAnswer,dispatchOf([]));
     return;
   }
 
   // 2) 展開派工、去重並控制總量
-  const jobs=[];let truncated=false;const seen=new Set();
-  for(const a of plan.assignments.slice(0,6)){
-    const targets=expandTarget(String(a.target||""),main);
-    for(const acc of targets){
-      const task=String(a.task||text).slice(0,4000);
-      const key=acc.id+"\n"+task;
-      if(seen.has(key))continue; // 同賬號同子任務只派一次（leaders/group 重疊去重）
-      seen.add(key);
-      if(jobs.length>=(cfg.maxWorkers||6)){truncated=true;break;}
-      jobs.push({acc,task,target:String(a.target),reason:String(a.reason||"")});
+  const seen=new Set();
+  const expandJobs=(items,cap)=>{
+    const jobs=[];let truncated=false;
+    for(const a of items.slice(0,6)){
+      const targets=expandTarget(String(a.target||""),main);
+      for(const acc of targets){
+        const task=String(a.task||text).slice(0,4000);
+        const key=acc.id+"\n"+task;
+        if(seen.has(key))continue; // 同賬號同子任務只派一次（leaders/group 重疊去重）
+        seen.add(key);
+        if(jobs.length>=cap){truncated=true;break;}
+        jobs.push({acc,task,target:String(a.target),reason:String(a.reason||"")});
+      }
+      if(truncated)break;
     }
-    if(truncated)break;
-  }
+    return{jobs,truncated};
+  };
+  const first=expandJobs(plan.assignments,cfg.maxWorkers||6);
+  const jobs=first.jobs;
   if(!jobs.length){
     planFail("主號派工目標無效（名單外或未就緒），未派工。檢查成員賬號是否就緒後再試。");
     return;
   }
-  planEl.textContent=`主號規劃：${plan.summary||"已拆解任務"} ${planNote}\n派工 ${jobs.length} 個賬號並行執行${truncated?"（已達每次派工上限，其餘未派）":""}，預估總調用 ${jobs.length+2} 次（規劃 1＋成員 ${jobs.length}＋彙總 1），原任務會發給每位成員：\n`+
+  const reviewOn=cfg.chiefReview!==false;
+  const estimateMax=planCalls+jobs.length+1+(reviewOn?1+(cfg.maxWorkers||6):0);
+  planEl.textContent=`主號規劃：${plan.summary||"已拆解任務"}\n派工 ${jobs.length} 個賬號並行執行${first.truncated?"（已達每次派工上限，其餘未派）":""}，預估總調用上限 ${estimateMax} 次（規劃 ${planCalls}＋成員 ${jobs.length}＋彙總 1${reviewOn?"＋驗收 1＋返工最多 "+(cfg.maxWorkers||6):""}；實際以執行為準），原任務會發給每位成員：\n`+
     jobs.map((j,i)=>`${i+1}. ${provName(j.acc.provider)}·${j.acc.label} ← ${j.task}`).join("\n");
   if(cfg.chiefConfirm){
     const go=await new Promise(resolve=>{
@@ -836,45 +929,93 @@ ${historyText?"最近對話：\n"+historyText+"\n\n":""}操作人任務：${text
     if(!go){planFail("已取消派工，未調用成員賬號。");return;}
   }
 
-  const holders=jobs.map(j=>{
-    const d=document.createElement("div");d.className="assign";
-    d.innerHTML=`<div class="who">${esc(provName(j.acc.provider))} · ${esc(j.acc.label)}${j.acc.leader?" ★":""} 執行中…</div><div class="body"></div>`;
-    workersEl.appendChild(d);
-    return d.querySelector(".body");
-  });
-  box.scrollTop=box.scrollHeight;
-  const results=await Promise.all(jobs.map(async(j,i)=>{
-    const holder=document.createElement("div");
-    const out=await runOne(j.acc,holder,[
-      {role:"user",content:`你是團隊執行成員，主號派給你一個子任務。只完成這個子任務，給出可直接彙總的結果；不確定就明說，不要編造。\n\n操作人原任務：${text}\n\n你的子任務：${j.task}`}],
-      {temperature:Math.min(temperature,0.7)});
-    holders[i].innerHTML=out.text?md(out.text):`<span class="err">⚠ ${esc(friendlyErr(out.err))}</span>`;
-    holders[i].parentElement.querySelector(".who").textContent=
-      `${provName(j.acc.provider)} · ${j.acc.label}${j.acc.leader?" ★":""} ${out.ok?"已完成":"失敗"}`;
-    return{...j,out};
-  }));
+  const executeJobs=async jobList=>{
+    const holders=jobList.map(j=>{
+      const d=document.createElement("div");d.className="assign";
+      d.innerHTML=`<div class="who">${esc(provName(j.acc.provider))} · ${esc(j.acc.label)}${j.acc.leader?" ★":""} 執行中…</div><div class="body"></div>`;
+      workersEl.appendChild(d);
+      return d.querySelector(".body");
+    });
+    box.scrollTop=box.scrollHeight;
+    return Promise.all(jobList.map(async(j,i)=>{
+      const holder=document.createElement("div");
+      const out=await runOne(j.acc,holder,[
+        {role:"user",content:`你是團隊執行成員，主號派給你一個子任務。只完成這個子任務，給出可直接彙總的結果；不確定就明說，不要編造。\n\n操作人原任務：${text}\n\n你的子任務：${j.task}`}],
+        {temperature:Math.min(temperature,0.7)});
+      holders[i].innerHTML=out.text?md(out.text):`<span class="err">⚠ ${esc(friendlyErr(out.err))}</span>`;
+      holders[i].parentElement.querySelector(".who").textContent=
+        `${provName(j.acc.provider)} · ${j.acc.label}${j.acc.leader?" ★":""} ${out.ok?"已完成":"失敗"}`;
+      return{...j,out};
+    }));
+  };
+  let results=await executeJobs(jobs);
+  let revised=false;
 
-  // 3) 主號彙總
-  planEl.textContent+=`\n成員已回報，主號正在彙總…`;
+  // 3) 主號驗收：不合格派一輪返工（最多 1 輪），驗收失敗不阻塞彙總
+  if(reviewOn){
+    planEl.textContent+=`\n成員已回報，主號驗收中…`;
+    const reportBrief=results.map((r,i)=>
+      `【成員 ${i+1}：${provName(r.acc.provider)}·${r.acc.label}】\n子任務：${r.task}\n結果：${r.out.text?r.out.text.slice(0,4000):"失敗："+friendlyErr(r.out.err)}`
+    ).join("\n\n");
+    const reviewPrompt=`你是主號，正在驗收團隊成員的回報。團隊名單（返工只能派給以下 target）：
+${roster.text}
+
+操作人原任務：${text}
+主號原規劃：${plan.summary||""}
+成員回報：
+${reportBrief}
+
+判斷回報是否足以彙總：足夠給 verdict="ok"；有明顯缺漏、錯誤或未完成，給 verdict="revise" 並在 revisions 給返工子任務（自包含，最多 6 項）。
+只輸出 JSON：{"verdict":"ok|revise","issues":"問題摘要，沒有就空字串","revisions":[{"target":"leaders|group:平台id|account:賬號id","task":"返工子任務","reason":"為什麼返工"}]}`;
+    const holder=document.createElement("div");
+    const out=await runOne(main,holder,[{role:"user",content:reviewPrompt}],
+      {chief:true,temperature:0.2,system:"你只輸出符合要求的 JSON。"});
+    const review=out.ok?parseChiefPlan(out.text):null;
+    if(!review||!["ok","revise"].includes(review.verdict)){
+      reviewInfo={verdict:"未完成",issues:"驗收調用失敗或格式異常，直接彙總",revised:false};
+      planEl.textContent+=`\n主號驗收未完成（${out.ok?"格式異常":friendlyErr(out.err)}），直接彙總。`;
+    }else if(review.verdict==="revise"){
+      const rev=expandJobs(Array.isArray(review.revisions)?review.revisions:[],cfg.maxWorkers||6);
+      if(rev.jobs.length){
+        revised=true;
+        reviewInfo={verdict:"revise",issues:String(review.issues||"").slice(0,2000),revised:true};
+        planEl.textContent+=`\n主號驗收不合格：${reviewInfo.issues||"需返工"}，派 ${rev.jobs.length} 個賬號返工一輪…`;
+        const revResults=await executeJobs(rev.jobs.map(j=>({...j,task:"[返工] "+j.task})));
+        results=results.concat(revResults);
+      }else{
+        reviewInfo={verdict:"revise",issues:String(review.issues||"").slice(0,2000),revised:false};
+        planEl.textContent+=`\n主號驗收提出返工，但返工目標無效或與已派重複，直接彙總。`;
+      }
+    }else{
+      reviewInfo={verdict:"ok",issues:String(review.issues||"").slice(0,2000),revised:false};
+      planEl.textContent+=`\n主號驗收通過，正在彙總…`;
+    }
+  }
+
+  // 4) 主號彙總
+  if(!reviewOn)planEl.textContent+=`\n成員已回報，主號正在彙總…`;
   box.appendChild(finalHolder);box.scrollTop=box.scrollHeight;
   const report=results.map((r,i)=>
     `【成員 ${i+1}：${provName(r.acc.provider)}·${r.acc.label}】\n子任務：${r.task}\n結果：${r.out.text?r.out.text.slice(0,8000):"失敗："+friendlyErr(r.out.err)}`
   ).join("\n\n");
   const synthPrompt=`你是主號。操作人只跟你溝通，你已把任務派給團隊成員，現在彙總回報。
-要求：先給結論；整合各成員結果，指出分歧和不確定處；成員失敗就如實說明，不要假裝完成；不要編造未驗證的事實；用操作人的語言回答。
+要求：先給結論；整合各成員結果，指出分歧和不確定處；成員失敗就如實說明，不要假裝完成；不要編造未驗證的事實；用操作人的語言回答。${revised?"本輪經過主號驗收返工一輪，彙總時註明。":""}
 
 操作人原任務：${text}
 
 主號原規劃：${plan.summary||""}
-
+${toolRecords.length?"\n主號工具查證："+toolRecords.map(t=>`${t.tool} ${t.args}（${t.ok?"成功":"失敗"}）`).join("；")+"\n":""}
 成員回報：
 ${report}`;
   const synth=await runOne(main,finalHolder,[{role:"user",content:synthPrompt}],{chief:true});
-  const dispatch={assignments:results.map(r=>({
+  const dispatch=dispatchOf(results.map(r=>({
     worker:provName(r.acc.provider)+" · "+r.acc.label,task:r.task,
-    content:(r.out.text||"").slice(0,12000),error:r.out.ok?"":friendlyErr(r.out.err)}))};
+    content:(r.out.text||"").slice(0,12000),error:r.out.ok?"":friendlyErr(r.out.err)})));
   if(synth.text){
-    finishChief(synth.text,dispatch,synth.reasoning);
+    const content=(revised?"（主號驗收後已返工一輪）\n\n":"")+synth.text;
+    if(revised)finalHolder.innerHTML=bubbleHTML({role:"assistant",provider:main.provider,
+      accountLabel:main.label,leader:main.leader,model:main.model,chief:true,content});
+    finishChief(content,dispatch,synth.reasoning);
   }else{
     const fallback="主號彙總失敗（"+friendlyErr(synth.err)+"），以下是成員原始回報：\n\n"+
       results.map(r=>`## ${provName(r.acc.provider)}·${r.acc.label}\n${r.out.text||"⚠ "+friendlyErr(r.out.err)}`).join("\n\n");
@@ -1013,6 +1154,9 @@ $("#mainAccountSel").onchange=async e=>{
 };
 $("#maxWorkersSel").onchange=e=>{cfg.maxWorkers=+e.target.value;saveCfg();renderModeHint();};
 $("#chiefConfirm").onchange=e=>{cfg.chiefConfirm=e.target.checked;saveCfg();};
+$("#chiefTools").onchange=e=>{cfg.chiefTools=e.target.checked;saveCfg();};
+$("#chiefReview").onchange=e=>{cfg.chiefReview=e.target.checked;saveCfg();};
+$("#workDir").onchange=e=>{cfg.workDir=e.target.value.trim();saveCfg();};
 $("#clearKeys").onclick=async()=>{
   if(!confirm("清除全部賬號的 API Key？（ChatGPT 登錄不受影響）"))return;
   await api("/api/clear-keys",{});await loadState();renderCards();setStatus("API Key 已清除。");
@@ -1058,9 +1202,18 @@ function sanitizeConv(c){
     .slice(0,2000).map(m=>({role:m.role,content:m.content.slice(0,100000),
       provider:str(m.provider,32),accountLabel:str(m.accountLabel,64),model:str(m.model,128),
       leader:!!m.leader,chief:!!m.chief,reasoning:str(m.reasoning,20000),
-      ...(m.chiefDispatch&&Array.isArray(m.chiefDispatch.assignments)?{chiefDispatch:{assignments:
-        m.chiefDispatch.assignments.slice(0,24).map(a=>({worker:str(a?.worker,128),
-          task:str(a?.task,4000),content:str(a?.content,12000),error:str(a?.error,2000)}))}}:{})}));
+      ...(m.chiefDispatch&&(Array.isArray(m.chiefDispatch.assignments)||Array.isArray(m.chiefDispatch.tools))?{chiefDispatch:{
+        assignments:(Array.isArray(m.chiefDispatch.assignments)?m.chiefDispatch.assignments:[]).slice(0,24)
+          .map(a=>({worker:str(a?.worker,128),task:str(a?.task,4000),
+            content:str(a?.content,12000),error:str(a?.error,2000)})),
+        tools:(Array.isArray(m.chiefDispatch.tools)?m.chiefDispatch.tools:[]).slice(0,12)
+          .map(t=>({tool:str(t?.tool,32),args:str(t?.args,300),ok:!!t?.ok,
+            chars:Math.max(0,Math.min(1000000,+t?.chars||0)),error:str(t?.error,500)})),
+        ...(m.chiefDispatch.review&&typeof m.chiefDispatch.review==="object"?{review:{
+          verdict:str(m.chiefDispatch.review.verdict,16),
+          issues:str(m.chiefDispatch.review.issues,2000),
+          revised:!!m.chiefDispatch.review.revised}}:{})
+      }}:{})}));
   if(!messages.length)return null;
   return{id,title:str(c.title,80)||"匯入對話",updated:+c.updated||Date.now(),messages};
 }

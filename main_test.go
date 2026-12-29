@@ -9,6 +9,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"os"
+	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -302,5 +305,92 @@ func TestSessionTokenAndBaseKeySafety(t *testing.T) {
 		`{"id":"gemini-1","provider":"gemini","label":"賬號 1","base":"http://evil.example/v1","model":"m"}`)
 	if rec.Code != 400 {
 		t.Fatalf("http non-loopback want 400, got %d", rec.Code)
+	}
+}
+
+func TestToolEndpointSafety(t *testing.T) {
+	app := testApp(t)
+	// 無 token 拒絕
+	req := httptest.NewRequest("POST", "/api/tool",
+		strings.NewReader(`{"tool":"fetch_url","args":{"url":"https://example.com"}}`))
+	req.Host = "127.0.0.1:17890"
+	req.Header.Set("X-AIChat", "1")
+	rec := httptest.NewRecorder()
+	app.routes().ServeHTTP(rec, req)
+	if rec.Code != 403 {
+		t.Fatalf("tool without token want 403, got %d", rec.Code)
+	}
+	// fetch 私網／非 https 拒絕
+	for _, u := range []string{
+		"http://example.com", "https://127.0.0.1/x", "https://localhost/x",
+		"https://10.0.0.1/x", "https://192.168.1.1/x", "https://[::1]/x",
+		"https://intranet/x", "https://foo.local/x",
+	} {
+		rec = post(t, app, "/api/tool",
+			fmt.Sprintf(`{"tool":"fetch_url","args":{"url":%q}}`, u))
+		if rec.Code != 400 {
+			t.Fatalf("fetch %s want 400, got %d %s", u, rec.Code, rec.Body)
+		}
+	}
+	// 主機名解析到私網拒絕（mock resolver）
+	oldLookup := toolLookupIP
+	toolLookupIP = func(ctx context.Context, host string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("93.184.216.34"), net.ParseIP("10.1.2.3")}, nil
+	}
+	defer func() { toolLookupIP = oldLookup }()
+	rec = post(t, app, "/api/tool",
+		`{"tool":"fetch_url","args":{"url":"https://rebind.example.com/x"}}`)
+	if rec.Code != 400 {
+		t.Fatalf("rebinding host want 400, got %d %s", rec.Code, rec.Body)
+	}
+	toolLookupIP = oldLookup
+
+	// 文件工具：限 root、拒逃逸與敏感檔
+	root := t.TempDir()
+	outside := t.TempDir()
+	write := func(dir, name, content string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(root, "ok.txt", "hello")
+	write(root, "data.json", "SECRET")
+	write(root, ".env", "SECRET")
+	write(outside, "outside.txt", "outside")
+	if err := os.Symlink(filepath.Join(outside, "outside.txt"),
+		filepath.Join(root, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	tool := func(name, path string) *httptest.ResponseRecorder {
+		return post(t, app, "/api/tool", fmt.Sprintf(
+			`{"tool":%q,"args":{"root":%q,"path":%q}}`, name, root, path))
+	}
+	if rec = tool("read_file", "ok.txt"); rec.Code != 200 ||
+		!strings.Contains(rec.Body.String(), "hello") {
+		t.Fatalf("read ok.txt: %d %s", rec.Code, rec.Body)
+	}
+	for _, p := range []string{"../outside.txt", "data.json", ".env", "link.txt",
+		filepath.Join(outside, "outside.txt")} {
+		if rec = tool("read_file", p); rec.Code != 400 {
+			t.Fatalf("read %s want 400, got %d %s", p, rec.Code, rec.Body)
+		}
+		if strings.Contains(rec.Body.String(), outside) {
+			t.Fatalf("error leaked absolute path: %s", rec.Body)
+		}
+	}
+	if rec = tool("list_files", "."); rec.Code != 200 ||
+		!strings.Contains(rec.Body.String(), "ok.txt") ||
+		strings.Contains(rec.Body.String(), "data.json") ||
+		strings.Contains(rec.Body.String(), ".env") {
+		t.Fatalf("list should hide sensitive names: %d %s", rec.Code, rec.Body)
+	}
+	// 無 root 禁用文件工具
+	rec = post(t, app, "/api/tool", `{"tool":"read_file","args":{"path":"ok.txt"}}`)
+	if rec.Code != 400 {
+		t.Fatalf("read without root want 400, got %d", rec.Code)
+	}
+	if got := htmlToText("<html><head><style>x{}</style></head><body>" +
+		"<script>evil()</script><h1>標題</h1><p>正文 &amp; 結尾</p></body></html>"); got != "標題\n正文 & 結尾" {
+		t.Fatalf("htmlToText=%q", got)
 	}
 }
