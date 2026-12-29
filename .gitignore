@@ -1,0 +1,7 @@
+dist/
+*.exe
+ai-chat
+ai-chat-*
+data.json
+instance.lock
+review/

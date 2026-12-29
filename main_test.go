@@ -1,0 +1,306 @@
+package main
+
+import (
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func testApp(t *testing.T) *App {
+	t.Helper()
+	app := &App{dataFile: filepath.Join(t.TempDir(), "data.json"), port: 17890, sessionToken: "test-token"}
+	if err := app.load(); err != nil {
+		t.Fatal(err)
+	}
+	return app
+}
+
+func post(t *testing.T, app *App, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest("POST", path, strings.NewReader(body))
+	req.Host = "127.0.0.1:17890"
+	req.Header.Set("X-AIChat", "1")
+	req.Header.Set("X-AIChat-Token", "test-token")
+	rec := httptest.NewRecorder()
+	app.routes().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestLeaderGroupRules(t *testing.T) {
+	app := testApp(t)
+	// 添加第二個 Gemini 賬號並設為組長
+	rec := post(t, app, "/api/account",
+		`{"provider":"gemini","label":"備用","base":"https://example.com/v1","model":"m","leader":true}`)
+	if rec.Code != 200 {
+		t.Fatalf("upsert: %d %s", rec.Code, rec.Body)
+	}
+	var created map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+	leaders := 0
+	for _, a := range app.store.Accounts {
+		if a.Provider == "gemini" && a.Leader {
+			leaders++
+			if a.ID != created["id"] {
+				t.Fatalf("leader should be new account, got %s", a.ID)
+			}
+		}
+	}
+	if leaders != 1 {
+		t.Fatalf("want exactly 1 leader, got %d", leaders)
+	}
+	// 刪掉組長，組內第一個自動遞補
+	rec = post(t, app, "/api/account/delete", fmt.Sprintf(`{"id":%q}`, created["id"]))
+	if rec.Code != 200 {
+		t.Fatalf("delete: %d", rec.Code)
+	}
+	found := false
+	for _, a := range app.store.Accounts {
+		if a.Provider == "gemini" && a.Leader {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("leader should be promoted after deletion")
+	}
+	// state 不得洩漏 key
+	post(t, app, "/api/account",
+		`{"id":"gemini-1","provider":"gemini","label":"賬號 1","base":"https://x/v1","model":"m","key":"SECRET-KEY"}`)
+	req := httptest.NewRequest("GET", "/api/state", nil)
+	req.Host = "127.0.0.1:17890"
+	req.Header.Set("X-AIChat-Token", "test-token")
+	rec2 := httptest.NewRecorder()
+	app.routes().ServeHTTP(rec2, req)
+	if strings.Contains(rec2.Body.String(), "SECRET-KEY") {
+		t.Fatal("state leaked api key")
+	}
+}
+
+func TestGuardBlocksCrossSite(t *testing.T) {
+	app := testApp(t)
+	req := httptest.NewRequest("POST", "/api/clear-keys", strings.NewReader("{}"))
+	req.Host = "evil.example.com"
+	rec := httptest.NewRecorder()
+	app.routes().ServeHTTP(rec, req)
+	if rec.Code != 403 {
+		t.Fatalf("want 403, got %d", rec.Code)
+	}
+}
+
+func TestChatProxyOpenAICompat(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer k1" {
+			t.Errorf("missing key header")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"想\",\"content\":\"你\"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+
+	app := testApp(t)
+	post(t, app, "/api/account", fmt.Sprintf(
+		`{"id":"custom-1","provider":"custom","label":"本機","base":%q,"model":"m1","key":"k1"}`,
+		upstream.URL+"/v1"))
+	rec := post(t, app, "/api/chat",
+		`{"accountId":"custom-1","model":"m1","messages":[{"role":"user","content":"hi"}],"temperature":0.7}`)
+	body := rec.Body.String()
+	if !strings.Contains(body, `"t":"你"`) || !strings.Contains(body, `"t":"好"`) ||
+		!strings.Contains(body, `"r":"想"`) || !strings.Contains(body, "[DONE]") {
+		t.Fatalf("unexpected stream: %s", body)
+	}
+}
+
+func TestParseStreamResponses(t *testing.T) {
+	sse := "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hel\"}\n\n" +
+		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"lo\"}\n\n" +
+		"data: {\"type\":\"response.completed\"}\n\n"
+	var out string
+	err := parseStream("chatgpt", strings.NewReader(sse), func(t, r string) { out += t })
+	if err != nil || out != "Hello" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+	// 未收到 completed 應報錯
+	err = parseStream("chatgpt", strings.NewReader(
+		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\n\n"),
+		func(t, r string) {})
+	if err == nil {
+		t.Fatal("want error when stream incomplete")
+	}
+}
+
+func signJWT(t *testing.T, key *rsa.PrivateKey, kid string, claims map[string]any) string {
+	t.Helper()
+	enc := func(v any) string {
+		b, _ := json.Marshal(v)
+		return base64.RawURLEncoding.EncodeToString(b)
+	}
+	unsigned := enc(map[string]string{"alg": "RS256", "kid": kid}) + "." + enc(claims)
+	sum := sha256.Sum256([]byte(unsigned))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return unsigned + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func TestChatGPTCallbackFlow(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var authSrv *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/jwks.json", func(w http.ResponseWriter, r *http.Request) {
+		n := base64.RawURLEncoding.EncodeToString(key.PublicKey.N.Bytes())
+		e := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.PublicKey.E)).Bytes())
+		fmt.Fprintf(w, `{"keys":[{"kid":"k1","kty":"RSA","n":%q,"e":%q}]}`, n, e)
+	})
+	mux.HandleFunc("/api/accounts/oauth/token", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if r.Form.Get("grant_type") != "authorization_code" ||
+			r.Form.Get("client_id") != "oaiapp_test" ||
+			r.Form.Get("code_verifier") == "" {
+			t.Errorf("bad token form: %v", r.Form)
+		}
+		idTok := signJWT(t, key, "k1", map[string]any{
+			"iss": authSrv.URL, "aud": "oaiapp_test", "sub": "user-1",
+			"email": "a@example.com", "name": "A", "nonce": "nonce-1",
+			"exp": time.Now().Add(time.Hour).Unix(),
+		})
+		fmt.Fprintf(w, `{"access_token":"at-1","refresh_token":"rt-1","id_token":%q,`+
+			`"scope":"openid profile email offline_access resource.invoke chatgpt.tokens.use.direct","expires_in":3600}`, idTok)
+	})
+	authSrv = httptest.NewServer(mux)
+	defer authSrv.Close()
+
+	oldAuth, oldJWKS := openAIAuthBase, openAIJWKSURL
+	openAIAuthBase, openAIJWKSURL = authSrv.URL, authSrv.URL+"/.well-known/jwks.json"
+	defer func() { openAIAuthBase, openAIJWKSURL = oldAuth, oldJWKS }()
+
+	app := testApp(t)
+	app.pending = &pendingAuth{
+		AccountID: "chatgpt-1", State: "state-1", Nonce: "nonce-1",
+		Verifier: "verifier-1", RedirectURI: "http://127.0.0.1:17890/auth/callback",
+		ClientID: "dynamic_agent_client", Created: time.Now(),
+	}
+	req := httptest.NewRequest("GET",
+		"/auth/callback?code=code-1&state=state-1&client_id=oaiapp_test", nil)
+	req.Host = "127.0.0.1:17890"
+	rec := httptest.NewRecorder()
+	app.routes().ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), "登錄成功") {
+		t.Fatalf("callback failed: %s", rec.Body)
+	}
+	acc, ok := app.account("chatgpt-1")
+	if !ok || acc.ChatGPT == nil || !acc.ChatGPT.planUsage() ||
+		acc.ChatGPT.Email != "a@example.com" || acc.Label != "a@example.com" {
+		t.Fatalf("credential not saved correctly: %+v", acc.ChatGPT)
+	}
+	// state 不得洩漏 token
+	req2 := httptest.NewRequest("GET", "/api/state", nil)
+	req2.Host = "127.0.0.1:17890"
+	req2.Header.Set("X-AIChat-Token", "test-token")
+	rec2 := httptest.NewRecorder()
+	app.routes().ServeHTTP(rec2, req2)
+	if strings.Contains(rec2.Body.String(), "at-1") || strings.Contains(rec2.Body.String(), "rt-1") {
+		t.Fatal("state leaked oauth token")
+	}
+}
+
+func TestMainAccountAndNativeHelpers(t *testing.T) {
+	app := testApp(t)
+	rec := post(t, app, "/api/settings", `{"mainAccountId":"gemini-1"}`)
+	if rec.Code != 200 || app.store.MainAccountID != "gemini-1" {
+		t.Fatalf("set main: %d %s", rec.Code, rec.Body)
+	}
+	rec = post(t, app, "/api/settings", `{"mainAccountId":"nope"}`)
+	if rec.Code != 404 {
+		t.Fatalf("unknown main should 404, got %d", rec.Code)
+	}
+	// 刪主號自動清除
+	rec = post(t, app, "/api/account/delete", `{"id":"gemini-1"}`)
+	if rec.Code != 200 || app.store.MainAccountID != "" {
+		t.Fatalf("delete main should clear, got %q", app.store.MainAccountID)
+	}
+	// open-url 白名單
+	oldOpen := openBrowser
+	opened := ""
+	openBrowser = func(u string) { opened = u }
+	defer func() { openBrowser = oldOpen }()
+	rec = post(t, app, "/api/open-url", `{"url":"https://example.com"}`)
+	if rec.Code != 403 || opened != "" {
+		t.Fatalf("non-whitelisted url should be blocked: %d %q", rec.Code, opened)
+	}
+	rec = post(t, app, "/api/open-url", `{"url":"https://chatgpt.com/settings/usage"}`)
+	if rec.Code != 200 || opened != "https://chatgpt.com/settings/usage" {
+		t.Fatalf("whitelisted url should open: %d %q", rec.Code, opened)
+	}
+	// 原生匯出寫到下載目錄
+	oldDL := downloadsDir
+	dir := t.TempDir()
+	downloadsDir = func() string { return dir }
+	defer func() { downloadsDir = oldDL }()
+	rec = post(t, app, "/api/export", `{"convs":[{"id":"1","title":"t","messages":[]}]}`)
+	if rec.Code != 200 {
+		t.Fatalf("export: %d %s", rec.Code, rec.Body)
+	}
+	var out map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out["path"] == "" {
+		t.Fatal("export path empty")
+	}
+}
+
+
+func TestSessionTokenAndBaseKeySafety(t *testing.T) {
+	app := testApp(t)
+	// 無 token 的本機 API 呼叫被拒（擋本機其他程序借 Key）
+	req := httptest.NewRequest("POST", "/api/clear-keys", strings.NewReader("{}"))
+	req.Host = "127.0.0.1:17890"
+	req.Header.Set("X-AIChat", "1")
+	rec := httptest.NewRecorder()
+	app.routes().ServeHTTP(rec, req)
+	if rec.Code != 403 {
+		t.Fatalf("no-token want 403, got %d", rec.Code)
+	}
+	// health 不需 token（單實例探活）
+	req = httptest.NewRequest("GET", "/api/health", nil)
+	req.Host = "127.0.0.1:17890"
+	rec = httptest.NewRecorder()
+	app.routes().ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("health want 200, got %d", rec.Code)
+	}
+	// 改 Base 主機不清 Key 是漏洞：應自動清並回 keyCleared
+	post(t, app, "/api/account",
+		`{"id":"gemini-1","provider":"gemini","label":"賬號 1","base":"https://a.example/v1","model":"m","key":"SECRET"}`)
+	rec = post(t, app, "/api/account",
+		`{"id":"gemini-1","provider":"gemini","label":"賬號 1","base":"https://b.example/v1","model":"m"}`)
+	if !strings.Contains(rec.Body.String(), `"keyCleared":true`) {
+		t.Fatalf("expected keyCleared, got %s", rec.Body)
+	}
+	if acc, _ := app.account("gemini-1"); acc.Key != "" {
+		t.Fatal("key should be cleared after base host change")
+	}
+	// 非 loopback http 地址拒絕
+	rec = post(t, app, "/api/account",
+		`{"id":"gemini-1","provider":"gemini","label":"賬號 1","base":"http://evil.example/v1","model":"m"}`)
+	if rec.Code != 400 {
+		t.Fatalf("http non-loopback want 400, got %d", rec.Code)
+	}
+}

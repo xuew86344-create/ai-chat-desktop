@@ -1,0 +1,70 @@
+# 多平台 AI 聊天 · 桌面版
+
+![主界面：主號指揮](screenshots/01-main-chief.png)
+
+![設定：平台與賬號](screenshots/02-settings-main.png)
+
+
+本機運行的多平台 AI 聊天軟件（開源，MIT）。雙擊對應系統的程序即可打開
+**原生桌面窗口**（Windows 系統 WebView2／macOS WKWebView／Linux WebKitGTK，
+由開源 Wails v3 提供），關閉窗口即退出。無需安裝、無後端服務器；
+API 請求由本機程序直連各平台。加 `-browser` 參數可改用系統瀏覽器打開，
+`-no-open` 只啟動本機服務。
+
+## 下載運行
+- Windows：`dist/ai-chat-windows-amd64.exe`
+- macOS（Apple 芯片）：`dist/ai-chat-macos-arm64`；Intel：`dist/ai-chat-macos-amd64`
+  首次運行若被 Gatekeeper 攔截：右鍵 → 打開（程序未做 Apple 簽名）。
+- Linux：`dist/ai-chat-linux-amd64`
+- Windows 首次運行 SmartScreen 提示：更多資訊 → 仍要執行（程序未做代碼簽名）。
+
+## 功能
+- **多賬號**：每個平台可添加多個賬號，各自保存 Key／模型／備註名。
+- **分組與組長**：同平台賬號自動成一組，每組一位組長（★，可更換，刪組長自動遞補）；
+  各平台組長自動組成「組長組」。
+- **API 與登錄並行**：ChatGPT 訂閱登錄賬號與各平台 API Key 賬號可同時存在、同時使用；
+  OpenAI API Key 賬號與 ChatGPT 登錄賬號也是兩個獨立賬號位，互不影響。
+- **主號指揮（領導角色）**：選一個已登錄／已填 Key 的賬號設為主號，操作人只需要跟主號溝通。
+  主號拆解任務後自動派工給組長組／平台組／指定賬號並行執行，再彙總回報；
+  簡單問題主號直接回答不派工。每次派工賬號數可設上限（3／6／9／12）控制額度，
+  派工過程和記錄在對話裡可見。主號可以是登錄的 ChatGPT 賬號或任一 API 賬號。
+- **發送模式**：主號指揮／單個賬號／本平台全組（一問全組）／組長組（一問各平台組長）／自選對比（最多 6 個）。
+  全組／組長組／對比為並行請求，各賬號扣各自額度。
+- **自動切換**：單聊失敗且未輸出時，可自動切換同組備用賬號重試（可關）。
+- 流式輸出、推理內容顯示、拉取模型列表、系統提示、溫度、本地對話歷史、匯出／匯入。
+- **蘋果風格 UI**：系統字體、半透明毛玻璃側欄／工具欄、iMessage 式氣泡、浮動圓角輸入框、
+  設定分組卡片，自動跟隨系統淺色／深色。圖標來自開源 Lucide（ISC，見 `THIRD_PARTY_NOTICES.md`）；
+  未使用 Apple 的專有字體、SF Symbols 或其他專有素材。
+
+## 平台與登錄方式
+- ChatGPT：官方 Sign in with ChatGPT 登錄授權（開源／本機應用流程）。
+  **套餐額度僅 Plus/Pro**；免費版可登錄但不能用訂閱額度聊天，介面會明說。
+  用量在 ChatGPT 設定 → Usage 管理。
+- Gemini、GLM、Groq、AMD Token Factory、OpenRouter、DeepSeek、Kimi、通義千問、
+  OpenAI、Claude、自定義 OpenAI 兼容端點：API Key 接入。
+- Claude／Gemini 訂閱帳戶不能合法接入第三方軟件，只能 API Key。
+
+## 資料與安全
+- Key 與 ChatGPT OAuth 憑證只存在本機資料目錄 `data.json`（權限 0600）：
+  Windows `%AppData%\ai-chat-desktop\`，macOS `~/Library/Application Support/ai-chat-desktop/`，
+  Linux `~/.config/ai-chat-desktop/`。介面永遠拿不到 Key／token 原文。
+- 本機服務只綁 127.0.0.1，校驗 Host／來源／自定義頭防跨站調用；本機 API 另需每次啟動
+  隨機生成的會話 token（只經窗口地址交給介面），本機其他程序不能借用 Key／額度。
+  同一資料目錄只跑一個實例，第二次啟動會打開已有窗口。
+- 改 API 地址主機時自動清除舊 Key；非本機地址必須 https；跨主機重定向不帶憑證。
+- 匯入對話檔會嚴格清洗欄位，防惡意檔案在介面執行腳本。
+- 主號規劃失敗（調用失敗／格式異常重試仍失敗／目標無效）會停下報告，不兜底群發；
+  派工自動去重，設定可開「派工前先確認計劃」。
+- 對話歷史存在瀏覽器 localStorage；匯出不含 Key／授權。
+- 自定義端點會收到你填的 Key，只填信任的地址。
+
+## 從源碼構建
+需要 Go 1.26+。原生窗口版：
+- Windows：`GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags native -ldflags="-s -w -H windowsgui" -o ai-chat.exe .`
+- macOS：`GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -tags "native purego" -o ai-chat .`（Intel 用 amd64）
+- Linux：`CGO_ENABLED=0 go build -tags "native purego" -o ai-chat .`（運行需 GTK4 + WebKitGTK 6.0）
+不帶 `native` 標籤構建則是瀏覽器版。測試：`go test ./...`
+
+## 已知限制
+- 圖片輸入、工具調用、聯網搜索未做。
+- ChatGPT 套餐路線不支持圖片生成／文件搜索等託管工具（官方限制）。
